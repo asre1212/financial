@@ -15,6 +15,10 @@ GitHub Pages, the *page* is public but *your data* never leaves your browser.
 - **GitHub Pages:** push this folder to a GitHub repo → repo Settings → Pages →
   deploy from the main branch. Your tracker will be at
   `https://<username>.github.io/<repo>/`.
+- **Pin it to the Dock (macOS):** the app ships its own logo (an embedded app
+  icon + web-app manifest), so in Safari you can **File → Add to Dock** (or
+  Chrome **⋮ → Cast, Save, Share → Create Shortcut / Install**) and get a proper
+  icon instead of a generic page. Nothing else to install.
 
 > Note: localStorage is per-browser, per-URL. The local file and the GitHub
 > Pages copy each have their own data. Use **Backup / Restore** (top right) to
@@ -74,6 +78,23 @@ current:
    and deleted (with confirmation), and the **Expected vs. actual** section
    charts how reality is tracking against a saved projection as the years fill
    in.
+
+## Locking the app with a password
+
+- **App Lock** (header, top right) — set a passphrase and everything the
+  tracker stores in this browser (your data *and* the daily snapshots) is
+  **encrypted at rest** with AES-256-GCM (WebCrypto, entirely local). After
+  that, opening the app shows a lock screen and asks for the passphrase before
+  any data is decrypted or shown.
+- The passphrase is held only in memory while unlocked; it is never stored and
+  never leaves your browser. **There is no recovery if you forget it** — so keep
+  a Backup. The lock screen has a "Forgot passphrase?" escape that clears the
+  locked data on this device (restore from a backup afterward).
+- From the App Lock menu you can **change the passphrase**, **remove the lock**
+  (data is rewritten unencrypted), or **Lock now** (re-locks immediately without
+  waiting for the next open).
+- Note: the optional **Connect data file** copy on disk is separate — protect
+  it with an encrypted **Backup** or your OS/disk encryption.
 
 ## Keeping your data safe
 
