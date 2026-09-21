@@ -265,6 +265,22 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
 .scenario-card { border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; background: var(--surface-1); }
 .scenario-card h3 { font-size: 14.5px; margin: 0; }
 .scenario-card .meta { font-size: 12px; color: var(--text-muted); margin: 2px 0 10px; }
+.scenario-assumptions {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;
+  margin: 10px 0 12px;
+}
+.scenario-assumption {
+  border: 1px solid var(--border); border-radius: 8px; padding: 7px 9px;
+  background: var(--page); min-width: 0;
+}
+.scenario-assumption span {
+  display: block; font-size: 10.5px; color: var(--text-muted); line-height: 1.2;
+}
+.scenario-assumption b {
+  display: block; margin-top: 2px; font-size: 12.5px; font-weight: 650;
+  color: var(--text-primary); font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
 .scenario-card table { width: 100%; font-size: 12.5px; border-collapse: collapse; }
 .scenario-card table td { padding: 3px 0; font-variant-numeric: tabular-nums; }
 .scenario-card table td:last-child { text-align: right; font-weight: 600; }
@@ -325,6 +341,7 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
 @media (max-width: 640px) {
   .stat .value { font-size: 22px; }
   .stat.hero .value { font-size: 27px; }
+  .scenario-assumptions { grid-template-columns: 1fr; }
 }
 
 /* ---------- v2 additions ---------- */
@@ -641,7 +658,7 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
 (function () {
   'use strict';
 
-  const APP_VERSION = '2.3.0';   // bump this when publishing a new build to GitHub
+  const APP_VERSION = '2.3.1';   // bump this when publishing a new build to GitHub
   const LS_KEY = 'irr-tracker-v1';
   const HORIZONS = [5, 10, 20, 30];
   const MAX_HORIZON = 30;
@@ -956,6 +973,21 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
   function sortedRows() {
     return Object.keys(state.years).map(Number).sort((a, b) => a - b)
       .map(y => ({ year: y, ...state.years[y] }));
+  }
+
+  const accountNameCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+  function sortedAccounts() {
+    return [...state.accounts].sort((a, b) => accountNameCollator.compare(a.name || '', b.name || ''));
+  }
+
+  function latestEntryYear() {
+    const rows = sortedRows();
+    return rows.length ? rows[rows.length - 1].year : null;
+  }
+
+  function projectionBaseYear() {
+    const y = latestEntryYear();
+    return y == null ? new Date().getFullYear() + 1 : y + 1;
   }
 
   function currentBalance() {
@@ -1553,12 +1585,13 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
     }
     statsEl.innerHTML = '<div class="stats">' +
       '<div class="stat hero"><div class="label">Current balance</div><div class="value">' + fmtMoney(bal) + '</div>' +
-      '<div class="delta">as of end of ' + (rows.length ? rows[rows.length - 1].year : '—') + '</div></div>' +
+      '<div class="delta">last entry: end of ' + (rows.length ? rows[rows.length - 1].year : '—') + '</div></div>' +
       '<div class="stat"><div class="label">Total deposits</div><div class="value">' + fmtMoney(totalDeposits) + '</div>' +
       '<div class="delta">incl. starting balance</div></div>' +
       '<div class="stat"><div class="label">Total earnings</div><div class="value ' + (earnings >= 0 ? '' : '') + '">' + fmtMoney(earnings) + '</div>' +
       '<div class="delta"><span class="' + (earnings >= 0 ? 'delta-up' : 'delta-down') + '">' + fmtPctSigned(totalDeposits > 0 ? earnings / totalDeposits : null) + '</span> on deposits</div></div>' +
-      '<div class="stat"><div class="label">Overall IRR (annualized)</div><div class="value">' + fmtPct(irr) + '</div>' + irrDelta + '</div>' +
+      '<div class="stat"><div class="label">Overall IRR (annualized)</div><div class="value">' + fmtPct(irr) + '</div>' +
+      (irrDelta || '<div class="delta">through end of ' + (rows.length ? rows[rows.length - 1].year : '—') + '</div>') + '</div>' +
       '</div>';
 
     // ---- benchmark chips (your IRR vs what each benchmark would have earned on your flows) ----
@@ -1759,7 +1792,7 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
     if (!state.accounts.length) {
       accEl.innerHTML = '<p class="note">No accounts yet — add your first below.</p>';
     } else {
-      accEl.innerHTML = state.accounts.map(a =>
+      accEl.innerHTML = sortedAccounts().map(a =>
         '<div class="account-row" data-id="' + esc(a.id) + '">' +
         '<span class="name">' + esc(a.name) + '</span>' +
         iconBtn('history', 'Add / edit this account\'s year-by-year history', 'App.accountHistory(\'' + a.id + '\')') +
@@ -1807,7 +1840,7 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
       '</div>';
 
     html += '<div class="table-scroll"><table class="data"><thead><tr><th>Account</th><th>Deposits in ' + entryYear + '</th><th>Ending balance</th></tr></thead><tbody>';
-    state.accounts.forEach(a => {
+    sortedAccounts().forEach(a => {
       const e = entries[a.id] || { dep: '', end: '' };
       html += '<tr><td>' + esc(a.name) + '</td>' +
         '<td><input class="cell-input en-dep" data-id="' + esc(a.id) + '" value="' + (e.dep === '' ? '' : Math.round(e.dep)) + '" placeholder="0"' + (locked ? ' disabled' : '') + '></td>' +
@@ -1876,10 +1909,11 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
     set('an-wd', a.wd || 0);
     set('an-vol', a.vol);
     document.getElementById('an-mc').checked = !!a.mc;
-    document.getElementById('an-use-current').textContent = 'Use current balance (' + fmtCompact(currentBalance()) + ')';
+    const asOfYear = latestEntryYear();
+    document.getElementById('an-use-current').textContent = 'Use last entry (' + fmtCompact(currentBalance()) + (asOfYear == null ? '' : ', end of ' + asOfYear) + ')';
 
     const pts = project(p, MAX_HORIZON);
-    const nowYear = new Date().getFullYear();
+    const baseYear = projectionBaseYear();
 
     // result cards
     const resEl = document.getElementById('an-results');
@@ -1887,7 +1921,7 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
       const pt = pts[h];
       const growth = pt.bal - pt.contrib;
       const real = pt.bal / Math.pow(1 + p.infl, h);
-      return '<div class="stat"><div class="label">In ' + h + ' years (' + (nowYear + h) + ')</div>' +
+      return '<div class="stat"><div class="label">In ' + h + ' years (' + (baseYear - 1 + h) + ')</div>' +
         '<div class="value">' + fmtCompact(pt.bal) + '</div>' +
         '<div class="delta">' + fmtCompact(pt.contrib) + ' contributed · <span class="' + (growth >= 0 ? 'delta-up' : 'delta-down') + '">' + fmtCompact(growth) + ' growth</span></div>' +
         '<div class="delta">≈ ' + fmtCompact(real) + ' in today\'s dollars</div></div>';
@@ -1896,12 +1930,12 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
     // milestone / depletion
     const msEl = document.getElementById('an-milestone');
     if (pts.depleted != null) {
-      msEl.innerHTML = '<span class="neg">Money runs out in year ' + pts.depleted + ' (' + (nowYear + pts.depleted) + ') on these assumptions.</span>';
+      msEl.innerHTML = '<span class="neg">Money runs out in year ' + pts.depleted + ' (' + (baseYear - 1 + pts.depleted) + ') on these assumptions.</span>';
     } else if (p.target > 0) {
       const hit = pts.find(pt => pt.bal >= p.target);
       msEl.textContent = hit
         ? (hit.i === 0 ? 'You\'re already past ' + fmtCompact(p.target) + '.'
-          : 'You\'d cross ' + fmtCompact(p.target) + ' in year ' + hit.i + ' (' + (nowYear + hit.i) + ').')
+          : 'You\'d cross ' + fmtCompact(p.target) + ' in year ' + hit.i + ' (' + (baseYear - 1 + hit.i) + ').')
         : 'The ' + fmtCompact(p.target) + ' target isn\'t reached within 30 years on these assumptions.';
     } else {
       msEl.textContent = 'Balance vs. total contributed, on the assumptions above';
@@ -1928,8 +1962,8 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
     lineChart(document.getElementById('an-chart'), {
       series: series,
       bands: bands,
-      xFormat: x => x === 0 ? 'Now' : '+' + x + 'y',
-      tooltipTitle: x => x === 0 ? 'Today' : 'Year ' + x + ' (' + (nowYear + x) + ')',
+      xFormat: x => x === 0 ? (asOfYear == null ? 'Start' : 'End ' + asOfYear) : '+' + x + 'y',
+      tooltipTitle: x => x === 0 ? (asOfYear == null ? 'Starting point' : 'End of ' + asOfYear) : 'Year ' + x + ' (' + (baseYear - 1 + x) + ')',
     });
 
     renderSensitivity(p);
@@ -1981,13 +2015,18 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
       const pts = scenarioProject(s);
       return '<div class="scenario-card">' +
         '<h3>' + esc(s.name) + (s.locked ? '<span class="badge">locked</span>' : '') + '</h3>' +
-        '<div class="meta">saved ' + esc(s.created) + ' · base year ' + s.baseYear + '</div>' +
-        '<div class="meta" style="margin-top:-6px">' + fmtCompact(s.start) + ' start · ' + s.ret + '%/yr · ' + fmtCompact(s.dep) + '/yr deposits' +
-        (s.depGrowth ? ' (+' + s.depGrowth + '%/yr)' : '') +
-        (s.wd > 0 ? ' · withdraws ' + fmtCompact(s.wd) + '/yr after yr ' + s.depUntil : '') + '</div>' +
+        '<div class="meta">saved ' + esc(s.created) + ' · starts after end of ' + (s.baseYear - 1) + '</div>' +
+        '<div class="scenario-assumptions">' +
+        '<div class="scenario-assumption"><span>Starting balance</span><b>' + fmtCompact(s.start) + '</b></div>' +
+        '<div class="scenario-assumption"><span>Annual return</span><b>' + s.ret + '%/yr</b></div>' +
+        '<div class="scenario-assumption"><span>Annual deposits</span><b>' + fmtCompact(s.dep) + (s.depGrowth ? ' +' + s.depGrowth + '%/yr' : '') + '</b></div>' +
+        '<div class="scenario-assumption"><span>Inflation</span><b>' + (s.infl || 0) + '%/yr</b></div>' +
+        '<div class="scenario-assumption"><span>Contribution years</span><b>' + (s.depUntil == null ? MAX_HORIZON : s.depUntil) + '</b></div>' +
+        '<div class="scenario-assumption"><span>Withdrawals</span><b>' + (s.wd > 0 ? fmtCompact(s.wd) + '/yr after yr ' + s.depUntil : 'None') + '</b></div>' +
+        '</div>' +
         (s.note ? '<div class="meta" style="margin-top:-4px">“' + esc(s.note) + '”</div>' : '') +
         '<table>' + HORIZONS.map(h =>
-          '<tr><td>In ' + h + ' yrs (' + (s.baseYear + h) + ')</td><td>' + fmtCompact(pts[h].bal) + '</td></tr>').join('') + '</table>' +
+          '<tr><td>In ' + h + ' yrs (' + (s.baseYear - 1 + h) + ')</td><td>' + fmtCompact(pts[h].bal) + '</td></tr>').join('') + '</table>' +
         (pts.depleted != null ? '<div class="meta neg" style="margin-top:6px">depletes in year ' + pts.depleted + '</div>' : '') +
         '<div class="sc-actions">' +
         iconBtn(s.locked ? 'lock' : 'unlock', s.locked ? 'Locked — click to unlock' : 'Unlocked — click to lock', 'App.toggleScenarioLock(\'' + s.id + '\')', { cls: s.locked ? 'locked' : '' }) +
@@ -2443,6 +2482,7 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
       const p = analysisParams();
       const a = state.settings.analysis;
       const now = new Date();
+      const baseYear = projectionBaseYear();
       state.scenarios.push({
         id: 's' + Date.now().toString(36),
         name: name,
@@ -2450,7 +2490,7 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
         ret: a.ret, dep: a.dep, depGrowth: a.depGrowth, infl: a.infl,
         depUntil: a.depUntil == null ? MAX_HORIZON : a.depUntil, wd: a.wd || 0, vol: a.vol,
         note: (document.getElementById('an-scenario-note').value || '').trim(),
-        baseYear: now.getFullYear(),
+        baseYear: baseYear,
         created: now.toISOString().slice(0, 10),
         locked: false,
       });
