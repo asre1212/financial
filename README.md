@@ -55,15 +55,18 @@ current:
    rate, and the year-by-year table. Every row can be locked 🔒, edited, or
    deleted (with confirmation).
 2. **Data Entry** — define your accounts (401k, Roth IRA, brokerage…), pick a
-   year from the dropdown, and enter each account's deposits and year-end
-   balance. Totals flow automatically into the matching Overview row. Years can
+   year from the dropdown, set the as-of date, and enter each account's deposits
+   and year-end balance. Roth accounts are automatically grouped under
+   Retirement; everything else is grouped under Taxable. Totals flow
+   automatically into the matching Overview row. Years can
    be locked here too so old data can't be fat-fingered. "Add new year" asks
    which year — **prior years (2015, 2016, …) are fine**; balances chain from
    the nearest neighbors, and gap years are handled in the IRR math. The
    **Paste balances** button fills the whole grid from spreadsheet rows
    (`Account name, deposits, ending` — tabs/commas, header row OK, matched by
-   name case-insensitively, unknown accounts offered for creation), then you
-   review and Save. Each account also has a **History** button (🕐 next to its
+   name case-insensitively, unknown accounts offered for creation), shows a
+   review screen of old → new values, then you fill the grid and Save. Each
+   account also has a **History** button (🕐 next to its
    name) to add or edit that one account's whole year-by-year history at once —
    paste `Year, deposits, ending` (or `Year, ending`) rows and they're
    distributed across the matching years; missing years are created (starting
@@ -145,8 +148,9 @@ current:
 - **Per-year IRR** solves `start·(1+r) + deposits·(1+r)^½ = ending` — deposits
   are treated as arriving evenly through the year (mid-year convention).
 - **Overall IRR** is the money-weighted return: the initial balance at time 0,
-  each year's deposits at that year's midpoint, and the final balance at the
-  end; the discount rate that zeroes the NPV is reported, annualized.
+  each year's deposits at that year's midpoint, and the final balance on that
+  row's as-of date; the discount rate that zeroes the NPV is reported,
+  annualized.
 - **Benchmark lines** apply your identical cash flows at the benchmark's
   returns — real calendar-year returns where the series has data, the flat
   rate elsewhere — so the comparison is apples-to-apples.

@@ -260,6 +260,17 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
 .account-row { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--grid); }
 .account-row:last-child { border-bottom: none; }
 .account-row .name { flex: 1; font-weight: 550; }
+.account-group-row {
+  display: flex; align-items: center; gap: 8px; margin-top: 12px; padding: 7px 0 4px;
+  font-size: 11px; font-weight: 700;
+  text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted);
+}
+.account-group-row::after { content: ""; height: 1px; background: var(--grid); flex: 1; }
+.account-group-badge {
+  display: inline-block; font-size: 10.5px; font-weight: 650; border-radius: 999px;
+  padding: 1px 7px; margin-left: 7px; color: var(--accent);
+  background: var(--wash); border: 1px solid var(--border);
+}
 .account-row input { flex: 1; padding: 5px 9px; border-radius: 7px; border: 1px solid var(--baseline); background: var(--surface-1); }
 .scenario-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; }
 .scenario-card { border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; background: var(--surface-1); }
@@ -297,6 +308,7 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
   max-width: 420px; width: 100%; border: 1px solid var(--border);
   box-shadow: 0 10px 40px rgba(0,0,0,0.3);
 }
+.modal:has(.review-table) { max-width: 720px; }
 .modal h3 { margin: 0 0 8px; font-size: 16px; }
 .modal p { margin: 0 0 18px; color: var(--text-secondary); font-size: 13.5px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
@@ -371,6 +383,11 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
   border: 1px solid var(--baseline); background: var(--surface-1); color: var(--text-primary);
 }
 .modal textarea:focus, .modal input.modal-input:focus { outline: 2px solid var(--accent); outline-offset: -1px; border-color: transparent; }
+.review-table {
+  max-height: 300px; overflow: auto; margin-bottom: 16px;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--page);
+}
+.review-table table.data td:first-child, .review-table table.data th:first-child { text-align: left; }
 .update-banner {
   display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
   background: var(--wash); border: 1px solid var(--accent); border-radius: 12px;
@@ -473,7 +490,7 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
       <div id="ov-benchmarks"></div>
     </div>
 
-    <p class="note">Methodology: each year's IRR solves <em>start · (1+r) + deposits · (1+r)<sup>½</sup> = ending</em>, i.e. deposits are treated as arriving mid-year. Overall IRR is the money-weighted return across all years (initial balance at the start, each year's deposits at that year's midpoint, final balance at the end). Benchmark paths apply the identical cash flows at the benchmark's returns — real calendar-year returns where the series has data, the flat rate elsewhere.</p>
+    <p class="note">Methodology: each year's IRR solves <em>start · (1+r) + deposits · (1+r)<sup>½</sup> = ending</em>, i.e. deposits are treated as arriving mid-year. Overall IRR is the money-weighted return across all years (initial balance at the start, each year's deposits at that year's midpoint, final balance on that row's as-of date). Benchmark paths apply the identical cash flows at the benchmark's returns — real calendar-year returns where the series has data, the flat rate elsewhere.</p>
   </section>
 
   <!-- ================= TAB 2 : DATA ENTRY ================= -->
@@ -658,7 +675,7 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
 (function () {
   'use strict';
 
-  const APP_VERSION = '2.3.1';   // bump this when publishing a new build to GitHub
+  const APP_VERSION = '2.4.0';   // bump this when publishing a new build to GitHub
   const LS_KEY = 'irr-tracker-v1';
   const HORIZONS = [5, 10, 20, 30];
   const MAX_HORIZON = 30;
@@ -697,7 +714,7 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
   function freshState() {
     return {
       accounts: [],                // [{id, name}]
-      years: {},                   // { "2024": {start, deposits, ending, locked, entries:{accId:{dep,end}}} }
+      years: {},                   // { "2024": {start, deposits, ending, asOf, locked, entries:{accId:{dep,end}}} }
       scenarios: [],               // [{id, name, start, ret, dep, depGrowth, infl, baseYear, created, locked}]
       benchmarks: DEFAULT_BENCHMARKS.map(b => ({ ...b })),
       settings: {
@@ -734,6 +751,9 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
       out.settings.compareIds = out.settings.compareId ? [out.settings.compareId] : [];
     }
     delete out.settings.compareId;
+    Object.keys(out.years || {}).forEach(y => {
+      if (out.years[y] && !out.years[y].asOf) out.years[y].asOf = defaultAsOfDate(+y);
+    });
     return out;
   }
 
@@ -874,11 +894,17 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
   function overallIRR(rows) {
     if (!rows.length) return null;
     const y0 = rows[0].year;
+    const t0 = Date.UTC(y0, 0, 1);
     const flows = [];
     if (rows[0].start) flows.push({ t: 0, amt: -rows[0].start });
-    rows.forEach(r => { if (r.deposits) flows.push({ t: (r.year - y0) + 0.5, amt: -r.deposits }); });
     const last = rows[rows.length - 1];
-    flows.push({ t: (last.year - y0) + 1, amt: last.ending });
+    const finalT = Math.max(0.001, (dateTime(asOfFor(last), last.year) - t0) / (365.25 * 86400000));
+    rows.forEach(r => {
+      if (!r.deposits) return;
+      const midT = (Date.UTC(r.year, 6, 1) - t0) / (365.25 * 86400000);
+      flows.push({ t: Math.min(midT, finalT), amt: -r.deposits });
+    });
+    flows.push({ t: finalT, amt: last.ending });
     if (flows.length < 2) return null;
     const f = r => flows.reduce((s, c) => s + c.amt * Math.pow(1 + r, -c.t), 0);
     return bisect(f, -0.999999, 20);
@@ -913,7 +939,7 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
   function benchmarkIRR(rows, b) {
     const path = simulatePath(rows, b);
     if (!path.length) return null;
-    const rows2 = rows.map(r => ({ year: r.year, start: r.start, deposits: r.deposits, ending: r.ending }));
+    const rows2 = rows.map(r => ({ year: r.year, start: r.start, deposits: r.deposits, ending: r.ending, asOf: asOfFor(r) }));
     rows2[rows2.length - 1].ending = path[path.length - 1].y;
     return overallIRR(rows2);
   }
@@ -975,14 +1001,58 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
       .map(y => ({ year: y, ...state.years[y] }));
   }
 
+  function defaultAsOfDate(year) {
+    return year ? String(year).padStart(4, '0') + '-12-31' : '';
+  }
+
+  function asOfFor(row) {
+    return row && row.asOf ? row.asOf : defaultAsOfDate(row && row.year);
+  }
+
+  function fmtDate(str) {
+    if (!str) return '—';
+    const parts = String(str).split('-').map(Number);
+    if (parts.length !== 3 || parts.some(n => !isFinite(n))) return str;
+    return new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]))
+      .toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+  }
+
+  function dateTime(str, fallbackYear) {
+    const parts = String(str || defaultAsOfDate(fallbackYear)).split('-').map(Number);
+    const y = parts[0] || fallbackYear, m = parts[1] || 12, d = parts[2] || 31;
+    return Date.UTC(y, m - 1, d) + 86400000; // include the as-of day as the ending point
+  }
+
   const accountNameCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+  function accountGroup(account) {
+    return /roth/i.test(account && account.name || '') ? 'Retirement' : 'Taxable';
+  }
+  function accountGroupRank(group) {
+    return group === 'Taxable' ? 0 : 1;
+  }
   function sortedAccounts() {
-    return [...state.accounts].sort((a, b) => accountNameCollator.compare(a.name || '', b.name || ''));
+    return [...state.accounts].sort((a, b) => {
+      const ga = accountGroup(a), gb = accountGroup(b);
+      return ga === gb ? accountNameCollator.compare(a.name || '', b.name || '') : accountGroupRank(ga) - accountGroupRank(gb);
+    });
+  }
+
+  function groupedAccounts() {
+    return sortedAccounts().reduce((groups, account) => {
+      const group = accountGroup(account);
+      (groups[group] || (groups[group] = [])).push(account);
+      return groups;
+    }, {});
   }
 
   function latestEntryYear() {
     const rows = sortedRows();
     return rows.length ? rows[rows.length - 1].year : null;
+  }
+
+  function latestRow() {
+    const rows = sortedRows();
+    return rows.length ? rows[rows.length - 1] : null;
   }
 
   function projectionBaseYear() {
@@ -1575,6 +1645,8 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
     const earnings = bal - totalDeposits;
     const irr = overallIRR(rows);
     const sp = state.benchmarks[0];
+    const last = rows[rows.length - 1];
+    const asOfLabel = last ? fmtDate(asOfFor(last)) : '—';
     let irrDelta = '';
     if (irr != null && sp && rows.length) {
       const bIRR = benchmarkIRR(rows, sp);
@@ -1585,13 +1657,13 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
     }
     statsEl.innerHTML = '<div class="stats">' +
       '<div class="stat hero"><div class="label">Current balance</div><div class="value">' + fmtMoney(bal) + '</div>' +
-      '<div class="delta">last entry: end of ' + (rows.length ? rows[rows.length - 1].year : '—') + '</div></div>' +
+      '<div class="delta">last entry: ' + asOfLabel + '</div></div>' +
       '<div class="stat"><div class="label">Total deposits</div><div class="value">' + fmtMoney(totalDeposits) + '</div>' +
       '<div class="delta">incl. starting balance</div></div>' +
       '<div class="stat"><div class="label">Total earnings</div><div class="value ' + (earnings >= 0 ? '' : '') + '">' + fmtMoney(earnings) + '</div>' +
       '<div class="delta"><span class="' + (earnings >= 0 ? 'delta-up' : 'delta-down') + '">' + fmtPctSigned(totalDeposits > 0 ? earnings / totalDeposits : null) + '</span> on deposits</div></div>' +
       '<div class="stat"><div class="label">Overall IRR (annualized)</div><div class="value">' + fmtPct(irr) + '</div>' +
-      (irrDelta || '<div class="delta">through end of ' + (rows.length ? rows[rows.length - 1].year : '—') + '</div>') + '</div>' +
+      (irrDelta || '<div class="delta">through ' + asOfLabel + '</div>') + '</div>' +
       '</div>';
 
     // ---- benchmark chips (your IRR vs what each benchmark would have earned on your flows) ----
@@ -1643,7 +1715,8 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
       const fromAccounts = r.entries && Object.keys(r.entries).length > 0;
       if (editingYear === r.year) {
         html += '<tr data-year="' + r.year + '">' +
-          '<td><b>' + r.year + '</b><br><input class="cell-input" id="ed-note" style="width:130px;text-align:left;font-size:11.5px;margin-top:4px" placeholder="note" value="' + esc(r.note || '') + '" onkeydown="if(event.key===\'Enter\')App.saveEdit(' + r.year + ')"></td>' +
+          '<td><b>' + r.year + '</b><br><input class="cell-input" id="ed-asof" type="date" style="width:130px;text-align:left;font-size:11.5px;margin-top:4px" value="' + esc(asOfFor(r)) + '">' +
+          '<br><input class="cell-input" id="ed-note" style="width:130px;text-align:left;font-size:11.5px;margin-top:4px" placeholder="note" value="' + esc(r.note || '') + '" onkeydown="if(event.key===\'Enter\')App.saveEdit(' + r.year + ')"></td>' +
           '<td><input class="cell-input" id="ed-start" value="' + Math.round(r.start || 0) + '" onkeydown="if(event.key===\'Enter\')App.saveEdit(' + r.year + ')"></td>' +
           '<td><input class="cell-input" id="ed-dep" value="' + Math.round(r.deposits || 0) + '" onkeydown="if(event.key===\'Enter\')App.saveEdit(' + r.year + ')"></td>' +
           '<td><input class="cell-input" id="ed-end" value="' + Math.round(r.ending || 0) + '" onkeydown="if(event.key===\'Enter\')App.saveEdit(' + r.year + ')"></td>' +
@@ -1656,6 +1729,7 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
       } else {
         html += '<tr data-year="' + r.year + '">' +
           '<td><b>' + r.year + '</b>' + (fromAccounts ? '<span class="badge" title="Totals come from per-account Data Entry">accounts</span>' : '') +
+          '<div class="note-line" title="As-of date">as of ' + esc(fmtDate(asOfFor(r))) + '</div>' +
           (r.note ? '<div class="note-line" title="' + esc(r.note) + '">' + esc(r.note) + '</div>' : '') + '</td>' +
           '<td>' + fmtMoney(r.start) + '</td>' +
           '<td>' + fmtMoney(r.deposits) + '</td>' +
@@ -1708,7 +1782,7 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
         flows.push({ t: yrs[yrs.length - 1].year - y1, amt: yrs[yrs.length - 1].entries[a.id].end || 0 });
         irr = bisect(r => flows.reduce((s, c) => s + c.amt * Math.pow(1 + r, -c.t), 0), -0.999999, 20);
       }
-      return { a: a, cur: cur, dep: dep, irr: irr, first: yrs[0].year,
+      return { a: a, group: accountGroup(a), cur: cur, dep: dep, irr: irr, first: yrs[0].year,
                series: yrs.map(r => ({ x: r.year, y: r.entries[a.id].end || 0 })) };
     }).filter(Boolean);
     stats.sort((x, y) => y.cur - x.cur);
@@ -1732,9 +1806,9 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
         '<span class="chip"><i style="background:' + s.color + '"></i>' + esc(s.name) + ' <b style="color:var(--text-primary)">' + (100 * s.val / total).toFixed(0) + '%</b></span>').join('') + '</div>';
 
     let table = '<div class="table-scroll" style="margin-top:12px"><table class="data"><thead><tr>' +
-      '<th>Account</th><th>Balance (' + acc.latestYear + ')</th><th>Share</th><th>Deposits tracked</th><th title="Money-weighted, measured from the end of the first tracked year">IRR</th></tr></thead><tbody>' +
+      '<th>Account</th><th>Group</th><th>Balance (' + acc.latestYear + ')</th><th>Share</th><th>Deposits tracked</th><th title="Money-weighted, measured from the end of the first tracked year">IRR</th></tr></thead><tbody>' +
       acc.stats.map(x =>
-        '<tr><td>' + esc(x.a.name) + '</td><td>' + fmtMoney(x.cur) + '</td><td>' + (100 * x.cur / total).toFixed(1) + '%</td>' +
+        '<tr><td>' + esc(x.a.name) + '</td><td><span class="account-group-badge">' + esc(x.group) + '</span></td><td>' + fmtMoney(x.cur) + '</td><td>' + (100 * x.cur / total).toFixed(1) + '%</td>' +
         '<td>' + fmtMoney(x.dep) + '</td><td class="' + (x.irr == null ? '' : x.irr >= 0 ? 'pos' : 'neg') + '">' +
         (x.irr == null ? '—' : fmtPct(x.irr) + '<span class="note-line" style="display:inline;margin-left:5px">since ' + x.first + '</span>') + '</td></tr>').join('') +
       '</tbody></table></div>';
@@ -1792,13 +1866,17 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
     if (!state.accounts.length) {
       accEl.innerHTML = '<p class="note">No accounts yet — add your first below.</p>';
     } else {
-      accEl.innerHTML = sortedAccounts().map(a =>
-        '<div class="account-row" data-id="' + esc(a.id) + '">' +
-        '<span class="name">' + esc(a.name) + '</span>' +
-        iconBtn('history', 'Add / edit this account\'s year-by-year history', 'App.accountHistory(\'' + a.id + '\')') +
-        iconBtn('edit', 'Rename account', 'App.renameAccount(\'' + a.id + '\')') +
-        iconBtn('trash', 'Delete account', 'App.deleteAccount(\'' + a.id + '\')') +
-        '</div>').join('');
+      const groups = groupedAccounts();
+      accEl.innerHTML = ['Taxable', 'Retirement'].filter(g => groups[g] && groups[g].length).map(g =>
+        '<div class="account-group-row">' + esc(g) + '</div>' +
+        groups[g].map(a =>
+          '<div class="account-row" data-id="' + esc(a.id) + '">' +
+          '<span class="name">' + esc(a.name) + '<span class="account-group-badge">' + esc(g) + '</span></span>' +
+          iconBtn('history', 'Add / edit this account\'s year-by-year history', 'App.accountHistory(\'' + a.id + '\')') +
+          iconBtn('edit', 'Rename account', 'App.renameAccount(\'' + a.id + '\')') +
+          iconBtn('trash', 'Delete account', 'App.deleteAccount(\'' + a.id + '\')') +
+          '</div>').join('')
+      ).join('');
     }
 
     // year select
@@ -1837,14 +1915,21 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
       '<div class="field"><label for="en-start">Starting balance for ' + entryYear + ' ($)</label>' +
       '<input id="en-start" style="max-width:180px" value="' + Math.round(yr.start || 0) + '"' + (locked ? ' disabled' : '') + '>' +
       '<span class="hint">' + (prev ? 'auto-filled from ' + prev.year + ' ending balance' : 'your balance at the start of ' + entryYear) + '</span></div>' +
+      '<div class="field"><label for="en-asof">As-of date</label>' +
+      '<input id="en-asof" type="date" style="max-width:180px" value="' + esc(asOfFor({ year: entryYear, asOf: yr.asOf })) + '"' + (locked ? ' disabled' : '') + '>' +
+      '<span class="hint">statement date for the ending balances</span></div>' +
       '</div>';
 
     html += '<div class="table-scroll"><table class="data"><thead><tr><th>Account</th><th>Deposits in ' + entryYear + '</th><th>Ending balance</th></tr></thead><tbody>';
-    sortedAccounts().forEach(a => {
-      const e = entries[a.id] || { dep: '', end: '' };
-      html += '<tr><td>' + esc(a.name) + '</td>' +
-        '<td><input class="cell-input en-dep" data-id="' + esc(a.id) + '" value="' + (e.dep === '' ? '' : Math.round(e.dep)) + '" placeholder="0"' + (locked ? ' disabled' : '') + '></td>' +
-        '<td><input class="cell-input en-end" data-id="' + esc(a.id) + '" value="' + (e.end === '' ? '' : Math.round(e.end)) + '" placeholder="0"' + (locked ? ' disabled' : '') + '></td></tr>';
+    const groups = groupedAccounts();
+    ['Taxable', 'Retirement'].filter(g => groups[g] && groups[g].length).forEach(g => {
+      html += '<tr><td colspan="3"><div class="account-group-row">' + esc(g) + '</div></td></tr>';
+      groups[g].forEach(a => {
+        const e = entries[a.id] || { dep: '', end: '' };
+        html += '<tr><td>' + esc(a.name) + '<span class="account-group-badge">' + esc(g) + '</span></td>' +
+          '<td><input class="cell-input en-dep" data-id="' + esc(a.id) + '" value="' + (e.dep === '' ? '' : Math.round(e.dep)) + '" placeholder="0"' + (locked ? ' disabled' : '') + '></td>' +
+          '<td><input class="cell-input en-end" data-id="' + esc(a.id) + '" value="' + (e.end === '' ? '' : Math.round(e.end)) + '" placeholder="0"' + (locked ? ' disabled' : '') + '></td></tr>';
+      });
     });
     html += '</tbody><tfoot><tr><td>Total</td><td id="en-tot-dep">—</td><td id="en-tot-end">—</td></tr></tfoot></table></div>';
 
@@ -1909,8 +1994,10 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
     set('an-wd', a.wd || 0);
     set('an-vol', a.vol);
     document.getElementById('an-mc').checked = !!a.mc;
-    const asOfYear = latestEntryYear();
-    document.getElementById('an-use-current').textContent = 'Use last entry (' + fmtCompact(currentBalance()) + (asOfYear == null ? '' : ', end of ' + asOfYear) + ')';
+    const lastRow = latestRow();
+    const asOfYear = lastRow ? lastRow.year : null;
+    const asOfText = lastRow ? fmtDate(asOfFor(lastRow)) : null;
+    document.getElementById('an-use-current').textContent = 'Use last entry (' + fmtCompact(currentBalance()) + (asOfText == null ? '' : ', ' + asOfText) + ')';
 
     const pts = project(p, MAX_HORIZON);
     const baseYear = projectionBaseYear();
@@ -1962,8 +2049,8 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
     lineChart(document.getElementById('an-chart'), {
       series: series,
       bands: bands,
-      xFormat: x => x === 0 ? (asOfYear == null ? 'Start' : 'End ' + asOfYear) : '+' + x + 'y',
-      tooltipTitle: x => x === 0 ? (asOfYear == null ? 'Starting point' : 'End of ' + asOfYear) : 'Year ' + x + ' (' + (baseYear - 1 + x) + ')',
+      xFormat: x => x === 0 ? (asOfYear == null ? 'Start' : String(asOfYear)) : '+' + x + 'y',
+      tooltipTitle: x => x === 0 ? (asOfText || 'Starting point') : 'Year ' + x + ' (' + (baseYear - 1 + x) + ')',
     });
 
     renderSensitivity(p);
@@ -2013,9 +2100,10 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
 
     listEl.innerHTML = '<div class="scenario-grid">' + state.scenarios.map(s => {
       const pts = scenarioProject(s);
+      const baseAsOf = s.baseAsOf || defaultAsOfDate((s.baseYear || 1) - 1);
       return '<div class="scenario-card">' +
         '<h3>' + esc(s.name) + (s.locked ? '<span class="badge">locked</span>' : '') + '</h3>' +
-        '<div class="meta">saved ' + esc(s.created) + ' · starts after end of ' + (s.baseYear - 1) + '</div>' +
+        '<div class="meta">saved ' + esc(s.created) + ' · starts from ' + esc(fmtDate(baseAsOf)) + '</div>' +
         '<div class="scenario-assumptions">' +
         '<div class="scenario-assumption"><span>Starting balance</span><b>' + fmtCompact(s.start) + '</b></div>' +
         '<div class="scenario-assumption"><span>Annual return</span><b>' + s.ret + '%/yr</b></div>' +
@@ -2138,7 +2226,7 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
       const next = rows.filter(r => r.year > y)[0];
       const start = prev ? prev.ending || 0 : 0;
       const ending = next ? next.start || 0 : start;
-      state.years[y] = { start: start, deposits: 0, ending: ending, locked: false, entries: null };
+      state.years[y] = { start: start, deposits: 0, ending: ending, asOf: defaultAsOfDate(y), locked: false, entries: null };
       save();
       return y;
     },
@@ -2164,6 +2252,7 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
       yr.start = parseNum(document.getElementById('ed-start').value);
       yr.deposits = parseNum(document.getElementById('ed-dep').value);
       yr.ending = parseNum(document.getElementById('ed-end').value);
+      yr.asOf = document.getElementById('ed-asof').value || defaultAsOfDate(y);
       yr.note = (document.getElementById('ed-note').value || '').trim();
       editingYear = null;
       save();
@@ -2317,6 +2406,7 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
       if (!parsed.length) { toast('No usable rows found'); return; }
       const norm = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
       const unknown = parsed.filter(r => !state.accounts.some(a => norm(a.name) === norm(r.name)));
+      const addedIds = [];
       if (unknown.length) {
         const ok = await confirmDialog({
           title: 'Add ' + unknown.length + ' new account' + (unknown.length > 1 ? 's' : '') + '?',
@@ -2324,12 +2414,36 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
           confirmText: 'Add & fill', danger: false,
         });
         if (!ok) return;
-        unknown.forEach(u => state.accounts.push({
-          id: 'a' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36),
-          name: u.name,
-        }));
-        save();
+        unknown.forEach(u => {
+          const id = 'a' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36);
+          state.accounts.push({ id: id, name: u.name });
+          addedIds.push(id);
+        });
       }
+      const reviewRows = parsed.map(r => {
+        const acc = state.accounts.find(a => norm(a.name) === norm(r.name));
+        if (!acc) return '';
+        const current = (yr.entries && yr.entries[acc.id]) || { dep: 0, end: 0 };
+        const nextDep = r.dep == null ? current.dep || 0 : r.dep;
+        const nextEnd = r.end;
+        return '<tr><td>' + esc(acc.name) + '<span class="account-group-badge">' + esc(accountGroup(acc)) + '</span></td>' +
+          '<td>' + (r.dep == null ? '<span class="note">keep</span> ' : '') + fmtMoney(current.dep || 0) + ' → <b>' + fmtMoney(nextDep) + '</b></td>' +
+          '<td>' + fmtMoney(current.end || 0) + ' → <b>' + fmtMoney(nextEnd) + '</b></td></tr>';
+      }).join('');
+      const choice = await choiceDialog({
+        title: 'Review pasted balances',
+        message: 'Check the changes for <b>' + entryYear + '</b> before they fill the grid. You can still edit any value before pressing Save.',
+        body: '<div class="review-table"><table class="data"><thead><tr><th>Account</th><th>Deposits</th><th>Ending balance</th></tr></thead><tbody>' + reviewRows + '</tbody></table></div>',
+        buttons: [
+          { id: 'cancel', label: 'Cancel' },
+          { id: 'apply', label: 'Fill grid', cls: 'btn-primary' },
+        ],
+      });
+      if (choice !== 'apply') {
+        if (addedIds.length) state.accounts = state.accounts.filter(a => !addedIds.includes(a.id));
+        return;
+      }
+      if (addedIds.length) save();
       renderEntry();   // grid now includes any new accounts
       let filled = 0;
       parsed.forEach(r => {
@@ -2389,7 +2503,7 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
           const after = sortedRows().filter(x => x.year > r.y)[0];
           const start = before ? before.ending || 0 : 0;
           const ending = after ? after.start || 0 : start;
-          yr = state.years[r.y] = { start: start, deposits: 0, ending: ending, locked: false, entries: null };
+          yr = state.years[r.y] = { start: start, deposits: 0, ending: ending, asOf: defaultAsOfDate(r.y), locked: false, entries: null };
           added++; addedYears.push(r.y);
         } else {
           updated++;
@@ -2442,6 +2556,7 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
         end += entries[id].end;
       });
       yr.start = parseNum(document.getElementById('en-start').value);
+      yr.asOf = document.getElementById('en-asof').value || defaultAsOfDate(entryYear);
       yr.entries = entries;
       yr.deposits = dep;
       yr.ending = end;
@@ -2483,6 +2598,7 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
       const a = state.settings.analysis;
       const now = new Date();
       const baseYear = projectionBaseYear();
+      const last = latestRow();
       state.scenarios.push({
         id: 's' + Date.now().toString(36),
         name: name,
@@ -2491,6 +2607,7 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
         depUntil: a.depUntil == null ? MAX_HORIZON : a.depUntil, wd: a.wd || 0, vol: a.vol,
         note: (document.getElementById('an-scenario-note').value || '').trim(),
         baseYear: baseYear,
+        baseAsOf: last ? asOfFor(last) : null,
         created: now.toISOString().slice(0, 10),
         locked: false,
       });
@@ -2697,7 +2814,7 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
         if (state.years[r.y]) { skipped++; prevEnd = state.years[r.y].ending; return; }
         const before = sortedRows().filter(x => x.year < r.y).pop();
         const start = r.start != null ? r.start : (prevEnd != null ? prevEnd : (before ? before.ending || 0 : 0));
-        state.years[r.y] = { start: start, deposits: r.dep, ending: r.end, locked: false, entries: null };
+        state.years[r.y] = { start: start, deposits: r.dep, ending: r.end, asOf: defaultAsOfDate(r.y), locked: false, entries: null };
         prevEnd = r.end;
         added++;
       });
@@ -2870,13 +2987,13 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
           entries[id] = { dep: pair[0], end: pair[1] };
           dep += pair[0]; end += pair[1];
         });
-        state.years[s.y] = { start: s.start, deposits: dep, ending: end, locked: s.y < nowY - 2, entries: entries };
+        state.years[s.y] = { start: s.start, deposits: dep, ending: end, asOf: defaultAsOfDate(s.y), locked: s.y < nowY - 2, entries: entries };
       });
       state.years[nowY - 4].note = 'Rough market year — stayed the course';
       state.scenarios = [{
         id: 's-sample', name: '7% + $30k/yr baseline', start: 284500, ret: 7, dep: 30000, depGrowth: 2,
         infl: 2.5, depUntil: 30, wd: 0, vol: 15, note: 'Steady-state plan as of ' + nowY,
-        baseYear: nowY, created: new Date().toISOString().slice(0, 10), locked: true,
+        baseYear: nowY, baseAsOf: defaultAsOfDate(nowY - 1), created: new Date().toISOString().slice(0, 10), locked: true,
       }];
       state.settings.compareIds = ['s-sample'];
       entryYear = null; editingYear = null;
