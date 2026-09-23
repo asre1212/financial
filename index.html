@@ -259,13 +259,17 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
 }
 .account-row { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--grid); }
 .account-row:last-child { border-bottom: none; }
-.account-row[draggable="true"] { cursor: grab; }
 .account-row.dragging { opacity: .45; }
-.account-row.drag-over { border-top: 2px solid var(--accent); }
+.account-row.drag-over, .account-bucket.drag-over { outline: 2px solid var(--accent); outline-offset: -2px; }
 .drag-handle {
   width: 24px; height: 24px; display: inline-grid; place-items: center; flex: none;
   border: 1px solid var(--border); border-radius: 7px; color: var(--text-muted);
   background: var(--surface-1); font-size: 14px; line-height: 1; cursor: grab; user-select: none;
+}
+.account-category-select {
+  width: 116px; flex: none; padding: 4px 7px; border-radius: 7px;
+  border: 1px solid var(--baseline); background: var(--surface-1);
+  color: var(--text-secondary); font-size: 12px;
 }
 .account-row .name { flex: 1; font-weight: 550; }
 .entry-total-panel {
@@ -700,7 +704,7 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
 (function () {
   'use strict';
 
-  const APP_VERSION = '2.5.1';   // bump this when publishing a new build to GitHub
+  const APP_VERSION = '2.5.2';   // bump this when publishing a new build to GitHub
   const LS_KEY = 'irr-tracker-v1';
   const HORIZONS = [5, 10, 20, 30];
   const MAX_HORIZON = 30;
@@ -1057,7 +1061,22 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
     return state.accounts || [];
   }
 
-  function accountBucket(account) {
+  const ACCOUNT_BUCKETS = [
+    { key: 'broker:etrade', label: 'E*TRADE' },
+    { key: 'broker:fidelity', label: 'Fidelity' },
+    { key: 'broker:crypto', label: 'Crypto' },
+    { key: 'broker:schwab', label: 'Schwab' },
+    { key: 'broker:vanguard', label: 'Vanguard' },
+    { key: 'broker:robinhood', label: 'Robinhood' },
+    { key: 'broker:ibkr', label: 'Interactive Brokers' },
+    { key: 'broker:other', label: 'Other' },
+  ];
+  function accountBucketLabel(key) {
+    const found = ACCOUNT_BUCKETS.find(b => b.key === key);
+    return found ? found.label : 'Other';
+  }
+
+  function autoAccountBucket(account) {
     const name = String(account && account.name || '');
     const compact = name.toLowerCase().replace(/[^a-z0-9]/g, '');
     if (/binance|coinbase|crypto|cryto/.test(compact)) return { key: 'broker:crypto', label: 'Crypto' };
@@ -1068,6 +1087,19 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
     if (/robinhood/.test(compact)) return { key: 'broker:robinhood', label: 'Robinhood' };
     if (/interactivebrokers|ibkr/.test(compact)) return { key: 'broker:ibkr', label: 'Interactive Brokers' };
     return { key: 'broker:other', label: 'Other' };
+  }
+  function accountBucket(account) {
+    if (account && account.bucket) return { key: account.bucket, label: accountBucketLabel(account.bucket) };
+    return autoAccountBucket(account);
+  }
+
+  function accountBucketSelect(account) {
+    const current = account && account.bucket || '';
+    const auto = autoAccountBucket(account).label;
+    return '<select class="account-category-select" title="Account bucket" onchange="App.setAccountBucket(\'' + account.id + '\', this.value)" onclick="event.stopPropagation()">' +
+      '<option value=""' + (current === '' ? ' selected' : '') + '>Auto: ' + esc(auto) + '</option>' +
+      ACCOUNT_BUCKETS.map(b => '<option value="' + esc(b.key) + '"' + (current === b.key ? ' selected' : '') + '>' + esc(b.label) + '</option>').join('') +
+      '</select>';
   }
 
   function accountBuckets() {
@@ -1905,16 +1937,14 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
       accEl.innerHTML = '<p class="note">No accounts yet — add your first below.</p>';
     } else {
       accEl.innerHTML = '<div class="account-order-list">' + accountBuckets().map(bucket => {
-        const collapsible = bucket.accounts.length > 1;
-        const collapsed = collapsible && isAccountBucketCollapsed(bucket.key);
-        const header = collapsible
-          ? '<button class="account-bucket" onclick="App.toggleAccountBucket(' + esc(JSON.stringify(bucket.key)) + ')"><span>' + (collapsed ? '▸' : '▾') + '</span><b>' + esc(bucket.label) + '</b><span class="count">' + bucket.accounts.length + ' accounts</span></button>'
-          : '';
+        const collapsed = isAccountBucketCollapsed(bucket.key);
+        const header = '<button class="account-bucket" ondragover="App.accountDragOver(event,null,\'' + esc(bucket.key) + '\')" ondragleave="App.accountDragLeave(event)" ondrop="App.accountDrop(event,null,\'' + esc(bucket.key) + '\')" onclick="App.toggleAccountBucket(' + esc(JSON.stringify(bucket.key)) + ')"><span>' + (collapsed ? '▸' : '▾') + '</span><b>' + esc(bucket.label) + '</b><span class="count">' + bucket.accounts.length + ' account' + (bucket.accounts.length === 1 ? '' : 's') + '</span></button>';
         const rows = collapsed ? '' : bucket.accounts.map(a => {
           const group = accountGroup(a);
-          return '<div class="account-row" draggable="true" data-id="' + esc(a.id) + '" ondragstart="App.accountDragStart(event,\'' + a.id + '\')" ondragover="App.accountDragOver(event,\'' + a.id + '\')" ondragleave="App.accountDragLeave(event)" ondrop="App.accountDrop(event,\'' + a.id + '\')" ondragend="App.accountDragEnd(event)">' +
-            '<span class="drag-handle" title="Drag to reorder">↕</span>' +
+          return '<div class="account-row" data-id="' + esc(a.id) + '" ondragover="App.accountDragOver(event,\'' + a.id + '\',\'' + esc(bucket.key) + '\')" ondragleave="App.accountDragLeave(event)" ondrop="App.accountDrop(event,\'' + a.id + '\',\'' + esc(bucket.key) + '\')">' +
+            '<span class="drag-handle" draggable="true" ondragstart="App.accountDragStart(event,\'' + a.id + '\')" ondragend="App.accountDragEnd(event)" title="Drag to reorder">↕</span>' +
             '<span class="name">' + esc(a.name) + '<span class="account-group-badge">' + esc(group) + '</span></span>' +
+            accountBucketSelect(a) +
             iconBtn('history', 'Add / edit this account\'s year-by-year history', 'App.accountHistory(\'' + a.id + '\')') +
             iconBtn('edit', 'Rename account', 'App.renameAccount(\'' + a.id + '\')') +
             iconBtn('trash', 'Delete account', 'App.deleteAccount(\'' + a.id + '\')') +
@@ -1978,11 +2008,8 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
 
     html += '<div class="table-scroll"><table class="data"><thead><tr><th>Account</th><th>Deposits in ' + entryYear + '</th><th>Account balance</th></tr></thead><tbody>';
     accountBuckets().forEach(bucket => {
-      const collapsible = bucket.accounts.length > 1;
-      const collapsed = collapsible && isAccountBucketCollapsed(bucket.key);
-      if (collapsible) {
-        html += '<tr class="account-bucket-row"><td colspan="3"><button class="account-bucket" onclick="App.toggleAccountBucket(' + esc(JSON.stringify(bucket.key)) + ')"><span>' + (collapsed ? '▸' : '▾') + '</span><b>' + esc(bucket.label) + '</b><span class="count">' + bucket.accounts.length + ' accounts</span></button></td></tr>';
-      }
+      const collapsed = isAccountBucketCollapsed(bucket.key);
+      html += '<tr class="account-bucket-row"><td colspan="3"><button class="account-bucket" ondragover="App.accountDragOver(event,null,\'' + esc(bucket.key) + '\')" ondragleave="App.accountDragLeave(event)" ondrop="App.accountDrop(event,null,\'' + esc(bucket.key) + '\')" onclick="App.toggleAccountBucket(' + esc(JSON.stringify(bucket.key)) + ')"><span>' + (collapsed ? '▸' : '▾') + '</span><b>' + esc(bucket.label) + '</b><span class="count">' + bucket.accounts.length + ' account' + (bucket.accounts.length === 1 ? '' : 's') + '</span></button></td></tr>';
       bucket.accounts.forEach(a => {
         const group = accountGroup(a);
         const e = entries[a.id] || { dep: '', end: '' };
@@ -2418,16 +2445,24 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
       state.settings.collapsedAccountBuckets[key] = !state.settings.collapsedAccountBuckets[key];
       save(); renderAll();
     },
+    setAccountBucket(id, key) {
+      const acc = state.accounts.find(a => a.id === id);
+      if (!acc) return;
+      if (key) acc.bucket = key;
+      else delete acc.bucket;
+      save(); renderAll();
+      toast('Account category updated');
+    },
     accountDragStart(e, id) {
       accountDragId = id;
       if (e && e.dataTransfer) {
         e.dataTransfer.effectAllowed = 'move';
         e.dataTransfer.setData('text/plain', id);
       }
-      const row = e && e.currentTarget;
+      const row = e && e.currentTarget && e.currentTarget.closest ? e.currentTarget.closest('.account-row') : e && e.currentTarget;
       if (row) row.classList.add('dragging');
     },
-    accountDragOver(e, id) {
+    accountDragOver(e, id, bucketKey) {
       if (!accountDragId || accountDragId === id) return;
       e.preventDefault();
       if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
@@ -2436,23 +2471,29 @@ td input.cell-input:focus { outline: 2px solid var(--accent); outline-offset: -1
     accountDragLeave(e) {
       if (e && e.currentTarget) e.currentTarget.classList.remove('drag-over');
     },
-    accountDrop(e, id) {
+    accountDrop(e, id, bucketKey) {
       e.preventDefault();
-      document.querySelectorAll('.account-row.drag-over').forEach(r => r.classList.remove('drag-over'));
+      document.querySelectorAll('.account-row.drag-over, .account-bucket.drag-over').forEach(r => r.classList.remove('drag-over'));
       const fromId = accountDragId || (e.dataTransfer && e.dataTransfer.getData('text/plain'));
       accountDragId = null;
       if (!fromId || fromId === id) return;
       const from = state.accounts.findIndex(a => a.id === fromId);
-      const to = state.accounts.findIndex(a => a.id === id);
-      if (from < 0 || to < 0) return;
+      if (from < 0) return;
       const moved = state.accounts.splice(from, 1)[0];
+      if (bucketKey) moved.bucket = bucketKey;
+      let to = id ? state.accounts.findIndex(a => a.id === id) : -1;
+      if (to < 0 && bucketKey) {
+        to = state.accounts.findIndex(a => accountBucket(a).key === bucketKey);
+        if (to < 0) to = state.accounts.length;
+      }
+      if (to < 0) to = state.accounts.length;
       state.accounts.splice(to, 0, moved);
       save(); renderAll();
-      toast('Account order saved');
+      toast(bucketKey ? 'Account moved to ' + accountBucketLabel(bucketKey) : 'Account order saved');
     },
     accountDragEnd(e) {
       accountDragId = null;
-      document.querySelectorAll('.account-row.dragging, .account-row.drag-over').forEach(r => r.classList.remove('dragging', 'drag-over'));
+      document.querySelectorAll('.account-row.dragging, .account-row.drag-over, .account-bucket.drag-over').forEach(r => r.classList.remove('dragging', 'drag-over'));
     },
     useAccountTotals() {
       const dep = document.getElementById('en-tot-dep');
