@@ -61,8 +61,8 @@ current:
    balance as of a statement date even when individual account rows are blank or
    partial. Roth and HSA accounts are labeled **Non-taxable**; everything else is
    labeled **Taxable**. Accounts can be dragged into your preferred saved order,
-   and broker-style buckets such as E*TRADE or Crypto can be collapsed to keep
-   the grid tidy. Years can
+   and broker-style buckets such as E*TRADE, Crypto, and Other can be collapsed
+   to keep the grid tidy. Years can
    be locked here too so old data can't be fat-fingered. "Add new year" asks
    which year — **prior years (2015, 2016, …) are fine**; balances chain from
    the nearest neighbors, and gap years are handled in the IRR math. The
