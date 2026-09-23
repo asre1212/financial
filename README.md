@@ -56,9 +56,13 @@ current:
    deleted (with confirmation).
 2. **Data Entry** — define your accounts (401k, Roth IRA, brokerage…), pick a
    year from the dropdown, set the as-of date, and enter each account's deposits
-   and year-end balance. Roth accounts are automatically grouped under
-   Retirement; everything else is grouped under Taxable. Totals flow
-   automatically into the matching Overview row. Years can
+   and year-end balance. The Overview row has its own starting balance,
+   deposits, and ending balance fields, so you can record a total account
+   balance as of a statement date even when individual account rows are blank or
+   partial. Roth and HSA accounts are labeled **Non-taxable**; everything else is
+   labeled **Taxable**. Accounts can be dragged into your preferred saved order,
+   and broker-style buckets such as E*TRADE or Crypto can be collapsed to keep
+   the grid tidy. Years can
    be locked here too so old data can't be fat-fingered. "Add new year" asks
    which year — **prior years (2015, 2016, …) are fine**; balances chain from
    the nearest neighbors, and gap years are handled in the IRR math. The
@@ -70,9 +74,9 @@ current:
    name) to add or edit that one account's whole year-by-year history at once —
    paste `Year, deposits, ending` (or `Year, ending`) rows and they're
    distributed across the matching years; missing years are created (starting
-   balances chained from the nearest earlier year) and each affected year's
-   totals are recomputed from its accounts. Locked years are skipped, and the
-   box pre-fills with the account's current history so you can review or edit it.
+   balances chained from the nearest earlier year). Locked years are skipped,
+   and the box pre-fills with the account's current history so you can review or
+   edit it.
 3. **Analysis** — project forward from your current balance (auto-filled) with
    your chosen annual return, annual deposits, deposit growth, and inflation.
    Shows 5/10/20/30-year outcomes (nominal and today's dollars), a milestone
