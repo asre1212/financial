@@ -355,6 +355,9 @@ td input.cell-input:focus { outline: 2px solid var(--focus-ring); outline-offset
 .modal {
   background: var(--surface-1); border-radius: 8px; padding: 22px 24px;
   max-width: 420px; width: 100%; border: 1px solid var(--border);
+  max-height: calc(100vh - 40px);
+  max-height: calc(100dvh - 40px);
+  overflow-y: auto; overscroll-behavior: contain;
   box-shadow: 0 18px 50px rgba(0,0,0,0.24);
 }
 .modal:has(.review-table) { max-width: 720px; }
