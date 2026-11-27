@@ -167,9 +167,9 @@ current:
 
 ### Encrypted Auto Backup
 
-Enable **App Lock**, then open **Auto Backup** to opt in. It keeps the two latest
-distinct portfolio saves encrypted on the device, independently from the
-existing daily History and optional connected file. **Save to Files** exports
-an encrypted recovery file. Use its original passphrase with **Restore** if you
-changed the App Lock passphrase after exporting it. The app does not upload
-these copies. Clearing website storage removes the on-device copies.
+Enable **App Lock**, then open **Auto Backup** to choose a folder if your browser
+supports automatic folder writes. The latest two backup files are encrypted.
+No new backup copies are held inside the app. On browsers without a writable
+folder picker, **Save current copy to Files** exports an encrypted file manually.
+Earlier recovery copies are retained. A backup file uses the app passphrase that
+was in effect when it was saved.
