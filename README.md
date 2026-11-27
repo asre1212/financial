@@ -164,3 +164,12 @@ current:
   `balance = balance·(1+r) − withdrawal·(1+r)^½`.
 - **Monte Carlo** draws each year's return from a normal distribution with
   your mean and volatility (floored at −95%).
+
+### Encrypted Auto Backup
+
+Enable **App Lock**, then open **Auto Backup** to opt in. It keeps the two latest
+distinct portfolio saves encrypted on the device, independently from the
+existing daily History and optional connected file. **Save to Files** exports
+an encrypted recovery file. Use its original passphrase with **Restore** if you
+changed the App Lock passphrase after exporting it. The app does not upload
+these copies. Clearing website storage removes the on-device copies.

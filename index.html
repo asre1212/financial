@@ -498,6 +498,7 @@ td input.cell-input:focus { outline: 2px solid var(--focus-ring); outline-offset
       <span id="save-indicator"></span>
       <button class="btn btn-sm" id="file-btn" onclick="App.fileButton()" title="Auto-save your data to a real file on disk (survives browser data clearing; put it in iCloud Drive to sync)" style="display:none"></button>
       <button class="btn btn-sm" onclick="App.exportCSV()" title="Download the overview table as CSV">Export CSV</button>
+      <button class="btn btn-sm" onclick="App.autoBackupOpen()">Auto Backup</button>
       <button class="btn btn-sm" onclick="App.exportJSON()" title="Download a full backup of all data (optionally encrypted)">Backup</button>
       <button class="btn btn-sm" onclick="App.importJSON()" title="Restore from a backup file (replace or merge)">Restore</button>
       <button class="btn btn-sm" onclick="App.historyOpen()" title="Automatic daily snapshots — restore a previous version">History</button>
@@ -742,7 +743,7 @@ td input.cell-input:focus { outline: 2px solid var(--focus-ring); outline-offset
 (function () {
   'use strict';
 
-  const APP_VERSION = '2.5.5';   // bump this when publishing a new build to GitHub
+  const APP_VERSION = '2.5.6';   // bump this when publishing a new build to GitHub
   const LS_KEY = 'irr-tracker-v1';
   const HORIZONS = [5, 10, 20, 30];
   const MAX_HORIZON = 30;
@@ -846,6 +847,178 @@ td input.cell-input:focus { outline: 2px solid var(--focus-ring); outline-offset
   let accountDragId = null;        // account currently being dragged in Data Entry
   let currentTab = 'overview';
 
+/* Local recovery only. Named payloads are stored in a separate IndexedDB store. */
+function makeAutoBackup({id, extension = '.json', scope, capture, restore, validate}) {
+  const db = () => new Promise((resolve, reject) => {
+    const request = indexedDB.open(id + '-auto-backup-v1', 1);
+    request.onupgradeneeded = () => request.result.createObjectStore('backup');
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  async function access(write, fn) {
+    const database = await db();
+    try {
+      return await new Promise((resolve, reject) => {
+        const tx = database.transaction('backup', write ? 'readwrite' : 'readonly');
+        const store = tx.objectStore('backup');
+        const request = store.get('state');
+        let result;
+        const error = () => reject(tx.error || request.error || Error('Auto backup storage failed'));
+        request.onsuccess = () => {
+          try {
+            const state = request.result || {enabled:false, copies:[]};
+            result = fn(state);
+            if (write) store.put(state,'state');
+          } catch (e) { reject(e); tx.abort(); }
+        };
+        tx.oncomplete = () => resolve(result);
+        tx.onerror = error;
+        tx.onabort = error;
+      });
+    } finally { database.close(); }
+  }
+  let queue = Promise.resolve();
+  let paused = false;
+  let failure = '';
+  const serial = (fn) => {
+    const done = queue.then(fn, fn);
+    queue = done.catch(() => {});
+    return done;
+  };
+  function record(pending = capture) {
+    if (paused) return Promise.resolve();
+    return serial(async () => {
+      if (!(await access(false, s => s.enabled))) return;
+      const sealed = await (typeof pending === 'function' ? pending() : pending);
+      const {content, digest} = sealed || {};
+      if (typeof content !== 'string' || !content || !digest) return;
+      await access(true, s => {
+        if (!s.enabled || s.copies[0]?.digest === digest) return;
+        s.copies = [{at: new Date().toISOString(), content, digest}, ...s.copies].slice(0, 2);
+      });
+      failure = '';
+    }).catch(() => { failure = 'Could not save a recovery copy. The previous copies were kept.'; });
+  }
+  function share(copy) {
+    const name = id + '-backup-' + copy.at.replaceAll(':', '-') + extension;
+    const file = new File([copy.content], name, {type:'application/json'});
+    if (navigator.canShare?.({files:[file]})) {
+      return navigator.share({files:[file]}).catch(error => {
+        if (error.name !== 'AbortError') throw error;
+      });
+    }
+    const url = URL.createObjectURL(file);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = name;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }
+  async function open() {
+    const dialog = document.createElement('dialog');
+    dialog.style.cssText = 'max-width:min(32rem,90vw);max-height:85vh;padding:1.2rem;border:1px solid #888;border-radius:12px;color:inherit;background:Canvas';
+    const append = (tag, text) => {
+      const item = document.createElement(tag);
+      item.textContent = text;
+      dialog.append(item);
+      return item;
+    };
+    const button = (text, handler) => {
+      const item = append('button', text);
+      item.type = 'button';
+      item.style.margin = '.3rem .5rem .3rem 0';
+      item.onclick = () => {
+        try {
+          const operation = handler();
+          operation?.catch(() => alert('Auto Backup could not finish that action.'));
+        } catch { alert('Auto Backup could not finish that action.'); }
+      };
+      return item;
+    };
+    const refresh = async () => {
+      const s = await access(false, x => x);
+      dialog.replaceChildren();
+      append('h2','Auto Backup');
+      append('p',scope);
+      append('p','Keeps the two latest distinct saved versions on this device. Clearing app or browser storage removes these copies. Use Save to Files to keep a separate copy.');
+      if (failure) append('p',failure).role = 'status';
+      button(s.enabled ? 'Turn off Auto Backup' : 'Turn on Auto Backup', async () => {
+        await serial(() => access(true, state => { state.enabled = !s.enabled; }));
+        if (!s.enabled) await record();
+        await refresh();
+      });
+      if (!s.copies.length) append('p','No recovery copies yet.');
+      const recover = async (content) => {
+        const value = await validate(content);
+        if (!confirm('Restore this recovery copy? This may replace current data.')) return;
+        paused = true;
+        try { await restore(value); } finally { paused = false; }
+        await record();
+        if (dialog.isConnected) { await refresh(); alert('Recovery copy restored.'); }
+      };
+      s.copies.forEach((copy, i) => {
+        append('h3',(i === 0 ? 'Latest' : 'Previous') + ' · ' + new Date(copy.at).toLocaleString());
+        button('Save to Files', () => share(copy));
+        button('Restore this copy', () => recover(copy.content));
+      });
+      const input = append('input','');
+      input.type = 'file';
+      input.accept = '.json,application/json';
+      input.hidden = true;
+      input.onchange = async () => {
+        const file = input.files[0];
+        if (!file) return;
+        try { await recover(await file.text()); }
+        catch { alert('This file could not be restored. Your current data was not changed.'); }
+        finally { input.value = ''; }
+      };
+      button('Restore from Files', () => input.click());
+      button('Close',() => dialog.close());
+    };
+    await refresh();
+    dialog.addEventListener('close',() => dialog.remove(), {once:true});
+    document.body.append(dialog);
+    dialog.showModal();
+  }
+  return {record,open,access,serial};
+}
+
+  function autoBackupData() {
+    const {modifiedAt, ...data} = state;
+    const {lastBackupAt, lastUpdateCheck, skipVersion, updateUrl, ...settings} = data.settings;
+    return JSON.stringify({...data, settings});
+  }
+
+  async function sealAutoBackup(raw, pass) {
+    if (!pass) return null;
+    const [content, digest] = await Promise.all([
+      encryptJSON(raw, pass),
+      crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw)),
+    ]);
+    return {content, digest:b64(new Uint8Array(digest))};
+  }
+
+  const autoBackup = makeAutoBackup({
+    id: 'irr-tracker',
+    extension: '.encrypted.json',
+    scope: 'Keeps encrypted versions of your portfolio data when App Lock is on. Exported copies use the app passphrase at the time of the save. If you changed it, use the regular Restore button and enter the old passphrase. No copy is uploaded.',
+    capture: () => sealAutoBackup(autoBackupData(), lockPass),
+    async validate(raw) {
+      const envelope = JSON.parse(raw);
+      if (envelope?.format !== 'irr-encrypted-v1') throw Error('Invalid recovery copy');
+      const data = JSON.parse(await decryptJSON(envelope, lockPass));
+      if (!data?.years || !Array.isArray(data.accounts) || !Array.isArray(data.scenarios)) throw Error('Invalid portfolio');
+      return data;
+    },
+    restore(data) {
+      const keep = state.settings;
+      const {lastBackupAt, lastUpdateCheck, skipVersion, updateUrl} = keep;
+      adoptState({...data, settings:{...data.settings,lastBackupAt,lastUpdateCheck,skipVersion,updateUrl}});
+    },
+  });
+
   const SNAP_KEY = 'irr-tracker-snapshots';
 
   function snapshot() {
@@ -912,6 +1085,10 @@ td input.cell-input:focus { outline: 2px solid var(--focus-ring); outline-offset
   function save() {
     state.modifiedAt = Date.now();
     persistState();
+    if (lockPass) {
+      const raw = autoBackupData(), pass = lockPass;
+      void autoBackup.record(() => sealAutoBackup(raw, pass));
+    }
     snapshot();
     scheduleFileWrite();
     updateSaveIndicator();
@@ -1426,7 +1603,7 @@ td input.cell-input:focus { outline: 2px solid var(--focus-ring); outline-offset
       try {
         await writeFile();
         state.settings.lastBackupAt = Date.now();
-        localStorage.setItem(LS_KEY, JSON.stringify(state));
+        persistState();
         updateSaveIndicator();
       } catch (e) {
         fileStatus = 'error';
@@ -1486,7 +1663,7 @@ td input.cell-input:focus { outline: 2px solid var(--focus-ring); outline-offset
       const m = text.match(/APP_VERSION\s*=\s*'([0-9.]+)'/);
       if (!m) throw new Error('no version marker found at that URL');
       state.settings.lastUpdateCheck = Date.now();
-      localStorage.setItem(LS_KEY, JSON.stringify(state));
+      persistState();
       if (cmpVer(m[1], APP_VERSION) > 0) {
         if (!manual && state.settings.skipVersion === m[1]) return;
         pendingUpdate = { version: m[1], text: text, url: url };
@@ -3078,6 +3255,11 @@ td input.cell-input:focus { outline: 2px solid var(--focus-ring); outline-offset
       toast('CSV downloaded');
     },
 
+    autoBackupOpen() {
+      if (!lockPass) { toast('Turn on App Lock first so recovery copies are encrypted.'); return; }
+      void autoBackup.open().catch(() => toast('Auto Backup is unavailable in this browser.'));
+    },
+
     /* --- app lock --- */
     lockMenu() {
       const on = !!lockPass;
@@ -3142,7 +3324,26 @@ td input.cell-input:focus { outline: 2px solid var(--focus-ring); outline-offset
       if (p2 === null) return;
       if (p1 !== p2) { toast('Passphrases did not match — nothing changed'); return; }
       const oldKey = lockPass;
-      lockPass = p1;
+      try {
+        await autoBackup.serial(async () => {
+          const copies = await autoBackup.access(false, state => state.copies);
+          const keys = new Map();
+          for (const copy of copies) {
+            const plain = await decryptJSON(JSON.parse(copy.content), oldKey);
+            keys.set(copy.content, await encryptJSON(plain, p1));
+          }
+          await autoBackup.access(true, state => {
+            state.copies = state.copies.map(copy => {
+              if (!keys.has(copy.content)) throw Error('Recovery copies changed');
+              return {...copy,content:keys.get(copy.content)};
+            });
+          });
+          lockPass = p1;
+        });
+      } catch {
+        toast('Could not re-encrypt recovery copies; passphrase was not changed');
+        return;
+      }
       await recryptSnapshots(oldKey, p1);
       save();
       toast('Passphrase changed');
@@ -3157,6 +3358,7 @@ td input.cell-input:focus { outline: 2px solid var(--focus-ring); outline-offset
       });
       if (!ok) return;
       const oldKey = lockPass;
+      await autoBackup.serial(() => autoBackup.access(true, state => { state.enabled = false; })).catch(() => {});
       lockPass = null;
       await recryptSnapshots(oldKey, null);   // decrypt snapshots back to plaintext
       save();                                 // rewrites the main state in plaintext
@@ -3364,6 +3566,7 @@ td input.cell-input:focus { outline: 2px solid var(--focus-ring); outline-offset
       if (!ok) return;
       localStorage.removeItem(LS_KEY);
       localStorage.removeItem(SNAP_KEY);
+      await autoBackup.serial(() => autoBackup.access(true, state => { state.enabled = false; state.copies = []; })).catch(() => {});
       location.reload();
     };
     inp.focus();
