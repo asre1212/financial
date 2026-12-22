@@ -1,11 +1,11 @@
-name: Apply IRR entry workflow
+name: Validate recent account analytics
 
 on:
   push:
     branches:
       - codex/irr-entry-workflow
     paths:
-      - scripts/apply_irr_entry_workflow.py
+      - scripts/fix_recent_account_analytics.py
       - .github/workflows/apply-irr-entry-workflow.yml
 
 permissions:
@@ -21,8 +21,8 @@ jobs:
           ref: codex/irr-entry-workflow
           fetch-depth: 0
 
-      - name: Apply requested workflow changes
-        run: python scripts/apply_irr_entry_workflow.py
+      - name: Apply recent-period account analytics fix
+        run: python scripts/fix_recent_account_analytics.py
 
       - name: Validate generated app
         shell: bash
@@ -33,7 +33,7 @@ jobs:
 
           source = Path("index.html").read_text(encoding="utf-8")
           required = [
-              "const APP_VERSION = '2.7.0'",
+              "const APP_VERSION = '2.7.1'",
               "entryDrafts",
               "Save progress</button>",
               "Finalize year progress</button>",
@@ -43,6 +43,7 @@ jobs:
               "reviewAccountFunding",
               "Review needed",
               "Portfolio ending balance",
+              "yearIRR(previousBalance, currentDeposits, ending)",
               "Account renamed across all years",
           ]
           missing = [item for item in required if item not in source]
@@ -63,5 +64,5 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add index.html
-          git commit -m "Improve account entry workflow and funding review"
+          git commit -m "Use recent account data for gain and IRR"
           git push origin HEAD:codex/irr-entry-workflow
