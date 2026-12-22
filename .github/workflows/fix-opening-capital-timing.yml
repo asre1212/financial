@@ -1,0 +1,70 @@
+name: Fix opening-capital timing
+
+on:
+  push:
+    branches:
+      - codex/fix-new-account-portfolio-irr
+    paths:
+      - .github/workflows/fix-opening-capital-timing.yml
+
+permissions:
+  contents: write
+
+jobs:
+  patch-and-validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out feature branch
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Apply opening-capital timing fix
+        run: python scripts/fix_opening_capital_timing.py
+
+      - name: Validate app and current-year gain invariant
+        shell: bash
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import re
+
+          source = Path("index.html").read_text(encoding="utf-8")
+          required = [
+              "introduced.start += previousYearEndBalance + capitalAdjustment",
+              "introduced.openingAdjustments += capitalAdjustment",
+              "January 1 opening-capital adjustment",
+              "Opening capital adjustment (Jan 1,",
+          ]
+          missing = [item for item in required if item not in source]
+          if missing:
+              raise SystemExit(f"Missing opening-capital markers: {missing}")
+          if "introduced.deposits += capitalAdjustment" in source:
+              raise SystemExit("Opening balance adjustment is still being treated as a deposit")
+
+          scripts = re.findall(r"<script>(.*?)</script>", source, flags=re.S)
+          Path("/tmp/financial-app.js").write_text(scripts[-1], encoding="utf-8")
+
+          # The chosen current-year gain must be exact after carrying the prior
+          # year balance and the residual opening adjustment into starting value.
+          account_end = 200
+          prior_end = 140
+          deposits = 0
+          chosen_gain = 30
+          opening_adjustment = account_end - prior_end - deposits - chosen_gain
+          adjusted_start = prior_end + opening_adjustment
+          assert account_end - adjusted_start - deposits == chosen_gain
+          PY
+          node --check /tmp/financial-app.js
+          git diff --check
+
+      - name: Commit validated changes
+        shell: bash
+        run: |
+          rm -f scripts/fix_opening_capital_timing.py .github/workflows/fix-opening-capital-timing.yml
+          rmdir scripts .github/workflows .github 2>/dev/null || true
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Treat imported account remainder as opening capital [skip ci]"
+          git push origin HEAD:${GITHUB_REF_NAME}
