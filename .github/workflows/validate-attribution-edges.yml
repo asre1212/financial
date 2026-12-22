@@ -19,7 +19,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Apply edge-case fixes
+      - name: Apply zero-placeholder fixes
         run: python scripts/fix_attribution_edges.py
 
       - name: Validate app
