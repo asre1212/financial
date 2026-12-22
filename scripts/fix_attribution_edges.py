@@ -24,10 +24,4 @@ replace_once(
     "zero-value prior-year placeholder adjustment",
 )
 
-replace_once(
-    "        '<input class=\"modal-input\" id=\"m-input\" type=\"' + (o.password ? 'password' : 'text') + '\" placeholder=\"' + esc(o.placeholder || '') + '\">' +\n",
-    "        '<input class=\"modal-input\" id=\"m-input\" type=\"' + (o.password ? 'password' : 'text') + '\" placeholder=\"' + esc(o.placeholder || '') + '\" value=\"' + esc(o.value == null ? '' : o.value) + '\">' +\n",
-    "prefill prompt values",
-)
-
 path.write_text(source, encoding="utf-8")
