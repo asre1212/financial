@@ -1,13 +1,11 @@
 name: Apply IRR entry workflow
 
 on:
-  pull_request:
+  push:
     branches:
-      - main
-    types:
-      - opened
-      - reopened
+      - codex/irr-entry-workflow
     paths:
+      - scripts/apply_irr_entry_workflow.py
       - .github/workflows/apply-irr-entry-workflow.yml
 
 permissions:
@@ -20,7 +18,7 @@ jobs:
       - name: Check out feature branch
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.head_ref }}
+          ref: codex/irr-entry-workflow
           fetch-depth: 0
 
       - name: Apply requested workflow changes
@@ -35,13 +33,16 @@ jobs:
 
           source = Path("index.html").read_text(encoding="utf-8")
           required = [
-              "const APP_VERSION = '2.6.0'",
+              "const APP_VERSION = '2.7.0'",
               "entryDrafts",
               "Save progress</button>",
               "Finalize year progress</button>",
               "Lock entries",
               "toggleYearDetails(y)",
               "overviewYearDetailRow",
+              "reviewAccountFunding",
+              "Review needed",
+              "Portfolio ending balance",
               "Account renamed across all years",
           ]
           missing = [item for item in required if item not in source]
@@ -58,11 +59,9 @@ jobs:
 
       - name: Commit validated app changes
         shell: bash
-        env:
-          TARGET_BRANCH: ${{ github.head_ref }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add index.html
-          git commit -m "Improve account entry workflow and yearly drill-down"
-          git push origin HEAD:${TARGET_BRANCH}
+          git commit -m "Improve account entry workflow and funding review"
+          git push origin HEAD:codex/irr-entry-workflow
