@@ -1,0 +1,64 @@
+name: Apply IRR entry workflow
+
+on:
+  push:
+    branches:
+      - codex/irr-entry-workflow
+    paths:
+      - .github/workflows/apply-irr-entry-workflow.yml
+
+permissions:
+  contents: write
+
+jobs:
+  patch-and-validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out branch
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Apply requested workflow changes
+        run: python scripts/apply_irr_entry_workflow.py
+
+      - name: Validate generated app
+        shell: bash
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import re
+
+          source = Path("index.html").read_text(encoding="utf-8")
+          required = [
+              "const APP_VERSION = '2.6.0'",
+              "entryDrafts",
+              "Save progress</button>",
+              "Finalize year progress</button>",
+              "Lock entries",
+              "toggleYearDetails(y)",
+              "overviewYearDetailRow",
+              "Account renamed across all years",
+          ]
+          missing = [item for item in required if item not in source]
+          if missing:
+              raise SystemExit(f"Missing required generated markers: {missing}")
+
+          scripts = re.findall(r"<script>(.*?)</script>", source, flags=re.S)
+          if not scripts:
+              raise SystemExit("No inline application script found")
+          Path("/tmp/financial-app.js").write_text(scripts[-1], encoding="utf-8")
+          PY
+          node --check /tmp/financial-app.js
+          git diff --check
+
+      - name: Commit validated app changes
+        shell: bash
+        run: |
+          rm -f scripts/apply_irr_entry_workflow.py .github/workflows/apply-irr-entry-workflow.yml
+          rmdir scripts .github/workflows .github 2>/dev/null || true
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Improve account entry workflow and yearly drill-down"
+          git push origin HEAD:${GITHUB_REF_NAME}
