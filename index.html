@@ -298,6 +298,23 @@ td input.cell-input:focus { outline: 2px solid var(--focus-ring); outline-offset
 .entry-total-panel .field { margin: 0; }
 .entry-total-panel input { width: 100%; }
 .entry-total-diff { font-size: 11.5px; color: var(--text-muted); margin-top: 4px; min-height: 17px; }
+.account-manager-toggle {
+  width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  border: 0; background: transparent; padding: 0; cursor: pointer; text-align: left;
+}
+.account-manager-toggle .count { color: var(--text-muted); font-size: 12px; font-weight: 500; }
+.account-manager-body { margin-top: 12px; }
+.entry-draft-status { font-size: 12px; color: var(--text-muted); min-height: 18px; }
+.entry-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; align-items: center; }
+.entry-total-panel { margin-top: 16px; margin-bottom: 0; }
+.entry-total-panel input[readonly] { background: var(--surface-3); color: var(--text-secondary); }
+.year-clickable { cursor: pointer; }
+.year-clickable:hover { background: var(--surface-2); }
+.year-detail-row td { padding: 0 10px 14px !important; background: var(--surface-2); }
+.year-detail-wrap { padding: 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface-1); }
+.funding-review-btn { color: var(--bad-text); border-color: color-mix(in srgb, var(--bad-text) 35%, transparent); }
+.funding-review-btn:hover { background: color-mix(in srgb, var(--bad-text) 8%, var(--surface-1)); }
+.review-needed { color: var(--bad-text); font-weight: 650; }
 .account-bucket {
   display: flex; align-items: center; gap: 8px; width: 100%; margin: 10px 0 2px;
   padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px;
@@ -564,20 +581,7 @@ td input.cell-input:focus { outline: 2px solid var(--focus-ring); outline-offset
   <!-- ================= TAB 2 : DATA ENTRY ================= -->
   <section class="tab-panel" id="tab-entry">
     <div class="card">
-      <div class="card-head">
-        <div>
-          <h2>Accounts</h2>
-          <p class="card-sub">List each account you hold (401k, Roth IRA, brokerage…). You'll enter balances per account, per year.</p>
-        </div>
-      </div>
       <div id="en-accounts"></div>
-      <div class="inline-form" style="margin-top:12px">
-        <div class="field" style="flex:1;min-width:180px">
-          <label for="en-new-account">New account name</label>
-          <input id="en-new-account" placeholder="e.g. Vanguard Roth IRA" onkeydown="if(event.key==='Enter')App.addAccount()">
-        </div>
-        <button class="btn btn-primary" onclick="App.addAccount()">Add account</button>
-      </div>
     </div>
 
     <div class="card">
@@ -743,7 +747,7 @@ td input.cell-input:focus { outline: 2px solid var(--focus-ring); outline-offset
 (function () {
   'use strict';
 
-  const APP_VERSION = '2.5.7';   // bump this when publishing a new build to GitHub
+  const APP_VERSION = '2.7.0';   // bump this when publishing a new build to GitHub
   const LS_KEY = 'irr-tracker-v1';
   const HORIZONS = [5, 10, 20, 30];
   const MAX_HORIZON = 30;
@@ -795,6 +799,9 @@ td input.cell-input:focus { outline: 2px solid var(--focus-ring); outline-offset
         lastUpdateCheck: 0,
         skipVersion: null,
         collapsedAccountBuckets: {},
+        accountsCollapsed: true,
+        entryDrafts: {},
+        expandedYears: {},
       },
       modifiedAt: 0,
     };
@@ -820,6 +827,9 @@ td input.cell-input:focus { outline: 2px solid var(--focus-ring); outline-offset
       out.settings.compareIds = out.settings.compareId ? [out.settings.compareId] : [];
     }
     delete out.settings.compareId;
+    if (!out.settings.entryDrafts || typeof out.settings.entryDrafts !== 'object') out.settings.entryDrafts = {};
+    if (!out.settings.expandedYears || typeof out.settings.expandedYears !== 'object') out.settings.expandedYears = {};
+    if (out.settings.accountsCollapsed == null) out.settings.accountsCollapsed = true;
     Object.keys(out.years || {}).forEach(y => {
       if (out.years[y] && !out.years[y].asOf) out.years[y].asOf = defaultAsOfDate(+y);
     });
@@ -846,6 +856,7 @@ td input.cell-input:focus { outline: 2px solid var(--focus-ring); outline-offset
   let entryYear = null;            // year selected in the Data Entry tab
   let accountDragId = null;        // account currently being dragged in Data Entry
   let currentTab = 'overview';
+  let entryDraftSaveTimer = null;
 
 /* External backups only. The database retains folder metadata and any older recovery copies. */
 function makeAutoBackup({id, extension = '.json', scope, capture, restore, validate}) {
@@ -1441,6 +1452,187 @@ function makeAutoBackup({id, extension = '.json', scope, capture, restore, valid
     if (str == null) return 0;
     const n = parseFloat(String(str).replace(/[$,%\s,]/g, ''));
     return isFinite(n) ? n : 0;
+  }
+
+  function fmtMoneyInput(v) {
+    if (v === '' || v == null) return '';
+    const n = Math.round(parseNum(v));
+    return (n < 0 ? '-' : '') + Math.abs(n).toLocaleString('en-US');
+  }
+
+  function formatMoneyInputElement(input) {
+    if (!input || input.type === 'date') return;
+    const raw = String(input.value || '');
+    if (!raw.trim()) return;
+    input.value = fmtMoneyInput(raw);
+    try { input.setSelectionRange(input.value.length, input.value.length); } catch (e) { /* unsupported input type */ }
+  }
+
+  function bindMoneyInput(input, onChange) {
+    if (!input) return;
+    input.addEventListener('input', () => {
+      formatMoneyInputElement(input);
+      if (onChange) onChange();
+    });
+    input.addEventListener('blur', () => formatMoneyInputElement(input));
+  }
+
+  function latestKnownYear() {
+    const years = Object.keys(state.years || {}).map(Number)
+      .concat(Object.keys((state.settings && state.settings.entryDrafts) || {}).map(Number))
+      .filter(Number.isFinite);
+    return years.length ? Math.max(...years) : null;
+  }
+
+  function usesDetailedDeposits(year) {
+    const latest = latestKnownYear();
+    return latest == null || Number(year) >= latest - 1;
+  }
+
+  function cloneEntries(entries) {
+    const out = {};
+    Object.keys(entries || {}).forEach(id => {
+      const e = entries[id] || {};
+      out[id] = { dep: parseNum(e.dep), end: parseNum(e.end) };
+    });
+    return out;
+  }
+
+  function entryDraftFor(year, create) {
+    state.settings.entryDrafts = state.settings.entryDrafts || {};
+    const key = String(year);
+    let draft = state.settings.entryDrafts[key];
+    if (!draft && create) {
+      const yr = state.years[year] || {};
+      draft = state.settings.entryDrafts[key] = {
+        start: parseNum(yr.start),
+        totalDeposits: parseNum(yr.deposits),
+        asOf: yr.asOf || defaultAsOfDate(year),
+        entries: cloneEntries(yr.entries || {}),
+        savedAt: null,
+      };
+    }
+    return draft || null;
+  }
+
+  function draftTotals(draft) {
+    let dep = 0, end = 0;
+    Object.values((draft && draft.entries) || {}).forEach(e => {
+      dep += parseNum(e.dep);
+      end += parseNum(e.end);
+    });
+    return { dep, end };
+  }
+
+  function captureEntryDraft(persist) {
+    const grid = document.getElementById('en-grid');
+    if (!grid || grid.dataset.draftActive !== '1') return null;
+    const year = Number(grid.dataset.entryYear);
+    if (!year || !state.years[year]) return null;
+    const draft = entryDraftFor(year, true);
+    const entries = {};
+    grid.querySelectorAll('.en-dep, .en-end').forEach(input => {
+      const id = input.dataset.id;
+      entries[id] = entries[id] || { dep: 0, end: 0 };
+      if (input.classList.contains('en-dep')) entries[id].dep = parseNum(input.value);
+      if (input.classList.contains('en-end')) entries[id].end = parseNum(input.value);
+    });
+    state.accounts.forEach(a => { if (!entries[a.id]) entries[a.id] = { dep: 0, end: 0 }; });
+    draft.entries = entries;
+    const start = document.getElementById('en-start');
+    const totalDep = document.getElementById('en-total-dep');
+    const asOf = document.getElementById('en-asof');
+    if (start) draft.start = parseNum(start.value);
+    if (totalDep) draft.totalDeposits = parseNum(totalDep.value);
+    if (asOf) draft.asOf = asOf.value || defaultAsOfDate(year);
+    draft.savedAt = Date.now();
+    if (persist) save();
+    return draft;
+  }
+
+  function scheduleEntryDraftSave() {
+    captureEntryDraft(false);
+    const status = document.getElementById('en-draft-status');
+    if (status) status.textContent = 'Saving progress…';
+    clearTimeout(entryDraftSaveTimer);
+    entryDraftSaveTimer = setTimeout(() => {
+      captureEntryDraft(false);
+      save();
+      const current = document.getElementById('en-draft-status');
+      if (current) current.textContent = 'Progress saved locally · Overview unchanged';
+    }, 350);
+  }
+
+  function fundingHistory(account) {
+    return Array.isArray(account && account.fundingHistory) ? account.fundingHistory : [];
+  }
+
+  function fundingReviewContext(rows) {
+    const tracked = (rows || sortedRows()).filter(r => r.entries && Object.keys(r.entries).length);
+    if (!tracked.length) return null;
+    const latest = tracked[tracked.length - 1];
+    const previous = tracked.find(r => r.year === latest.year - 1) || null;
+    return previous ? { latest, previous } : null;
+  }
+
+  function accountNeedsFundingReview(account, rows) {
+    const ctx = fundingReviewContext(rows);
+    if (!ctx) return false;
+    const current = ctx.latest.entries && ctx.latest.entries[account.id];
+    if (!current || parseNum(current.end) <= 0) return false;
+    if (ctx.previous.entries && ctx.previous.entries[account.id]) return false;
+    if (parseNum(current.dep) > 0) return false;
+    return !fundingHistory(account).some(f => parseNum(f.amount) > 0 && Number(f.year) <= ctx.latest.year);
+  }
+
+  function fundingIssuesForEntries(year, entries) {
+    const previous = state.years[Number(year) - 1];
+    if (!previous || !previous.entries) return [];
+    return state.accounts.filter(account => {
+      const current = entries && entries[account.id];
+      if (!current || parseNum(current.end) <= 0) return false;
+      if (previous.entries[account.id]) return false;
+      if (parseNum(current.dep) > 0) return false;
+      return !fundingHistory(account).some(f => parseNum(f.amount) > 0 && Number(f.year) <= Number(year));
+    }).map(a => a.id);
+  }
+
+  function accountCashFlowIRR(account, rows) {
+    if (!rows.length) return null;
+    const records = fundingHistory(account).filter(f => parseNum(f.amount) > 0);
+    const firstYear = Math.min(rows[0].year, ...records.map(f => Number(f.year) || rows[0].year));
+    const origin = Date.UTC(firstYear, 0, 1);
+    const finalRow = rows[rows.length - 1];
+    const finalT = Math.max(0.001, (dateTime(asOfFor(finalRow), finalRow.year) - origin) / (365.25 * 86400000));
+    const flows = [];
+    records.filter(f => !f.appliedToEntry).forEach(f => {
+      const t = (Date.UTC(Number(f.year), 6, 1) - origin) / (365.25 * 86400000);
+      flows.push({ t: Math.max(0, Math.min(t, finalT)), amt: -parseNum(f.amount) });
+    });
+    rows.forEach(r => {
+      const e = r.entries && r.entries[account.id];
+      if (!e || !parseNum(e.dep)) return;
+      const t = (Date.UTC(r.year, 6, 1) - origin) / (365.25 * 86400000);
+      flows.push({ t: Math.max(0, Math.min(t, finalT)), amt: -parseNum(e.dep) });
+    });
+    flows.push({ t: finalT, amt: parseNum(finalRow.entries[account.id].end) });
+    if (!flows.some(f => f.amt < 0) || flows.length < 2) return null;
+    return bisect(r => flows.reduce((sum, flow) => sum + flow.amt * Math.pow(1 + r, -flow.t), 0), -0.999999, 20);
+  }
+
+  function overviewYearDetailRow(row) {
+    const entries = row.entries || {};
+    const accounts = state.accounts.filter(a => entries[a.id]);
+    if (!accounts.length) {
+      return '<tr class="year-detail-row"><td colspan="7"><div class="year-detail-wrap note">No account-level data was entered for ' + row.year + '.</div></td></tr>';
+    }
+    const detailed = usesDetailedDeposits(row.year);
+    const body = accounts.map(a => {
+      const e = entries[a.id] || {};
+      return '<tr><td>' + esc(a.name) + '</td><td>' + (detailed ? fmtMoney(e.dep || 0) : 'Portfolio total only') + '</td><td>' + fmtMoney(e.end || 0) + '</td></tr>';
+    }).join('');
+    return '<tr class="year-detail-row"><td colspan="7"><div class="year-detail-wrap"><table class="data"><thead><tr><th>Account</th><th>Deposits</th><th>Ending balance</th></tr></thead><tbody>' + body + '</tbody></table>' +
+      (detailed ? '' : '<p class="note" style="margin:8px 0 0">Before last year, deposit history is tracked as a portfolio total rather than by account.</p>') + '</div></td></tr>';
   }
 
   /* ---------------- Icons ---------------- */
@@ -2056,47 +2248,42 @@ function makeAutoBackup({id, extension = '.json', scope, capture, restore, valid
       const gain = (r.ending || 0) - (r.start || 0) - (r.deposits || 0);
       const irrY = yearIRR(r.start || 0, r.deposits || 0, r.ending || 0);
       const fromAccounts = r.entries && Object.keys(r.entries).length > 0;
+      const expanded = !!((state.settings.expandedYears || {})[r.year]);
       if (editingYear === r.year) {
         html += '<tr data-year="' + r.year + '">' +
           '<td><b>' + r.year + '</b><br><input class="cell-input" id="ed-asof" type="date" style="width:130px;text-align:left;font-size:11.5px;margin-top:4px" value="' + esc(asOfFor(r)) + '">' +
           '<br><input class="cell-input" id="ed-note" style="width:130px;text-align:left;font-size:11.5px;margin-top:4px" placeholder="note" value="' + esc(r.note || '') + '" onkeydown="if(event.key===\'Enter\')App.saveEdit(' + r.year + ')"></td>' +
-          '<td><input class="cell-input" id="ed-start" value="' + Math.round(r.start || 0) + '" onkeydown="if(event.key===\'Enter\')App.saveEdit(' + r.year + ')"></td>' +
-          '<td><input class="cell-input" id="ed-dep" value="' + Math.round(r.deposits || 0) + '" onkeydown="if(event.key===\'Enter\')App.saveEdit(' + r.year + ')"></td>' +
-          '<td><input class="cell-input" id="ed-end" value="' + Math.round(r.ending || 0) + '" onkeydown="if(event.key===\'Enter\')App.saveEdit(' + r.year + ')"></td>' +
+          '<td><input class="cell-input money-input" id="ed-start" value="' + fmtMoneyInput(r.start || 0) + '" onkeydown="if(event.key===\'Enter\')App.saveEdit(' + r.year + ')"></td>' +
+          '<td><input class="cell-input money-input" id="ed-dep" value="' + fmtMoneyInput(r.deposits || 0) + '" onkeydown="if(event.key===\'Enter\')App.saveEdit(' + r.year + ')"></td>' +
+          '<td><input class="cell-input money-input" id="ed-end" value="' + fmtMoneyInput(r.ending || 0) + '" onkeydown="if(event.key===\'Enter\')App.saveEdit(' + r.year + ')"></td>' +
           '<td class="' + (gain >= 0 ? 'pos' : 'neg') + '">' + fmtMoneySigned(gain) + '</td>' +
           '<td>' + fmtPct(irrY) + '</td>' +
-          '<td class="actions">' +
-          iconBtn('check', 'Save', 'App.saveEdit(' + r.year + ')') +
-          iconBtn('x', 'Cancel', 'App.cancelEdit()') +
-          '</td></tr>';
+          '<td class="actions">' + iconBtn('check', 'Save', 'App.saveEdit(' + r.year + ')') + iconBtn('x', 'Cancel', 'App.cancelEdit()') + '</td></tr>';
       } else {
-        html += '<tr data-year="' + r.year + '">' +
-          '<td><b>' + r.year + '</b>' + (fromAccounts ? '<span class="badge" title="Totals come from per-account Data Entry">accounts</span>' : '') +
+        html += '<tr data-year="' + r.year + '" class="year-clickable" onclick="App.toggleYearDetails(' + r.year + ')">' +
+          '<td><b>' + (expanded ? '▾ ' : '▸ ') + r.year + '</b>' + (fromAccounts ? '<span class="badge" title="Totals come from per-account Data Entry">accounts</span>' : '') +
           '<div class="note-line" title="As-of date">as of ' + esc(fmtDate(asOfFor(r))) + '</div>' +
           (r.note ? '<div class="note-line" title="' + esc(r.note) + '">' + esc(r.note) + '</div>' : '') + '</td>' +
-          '<td>' + fmtMoney(r.start) + '</td>' +
-          '<td>' + fmtMoney(r.deposits) + '</td>' +
-          '<td>' + fmtMoney(r.ending) + '</td>' +
+          '<td>' + fmtMoney(r.start) + '</td><td>' + fmtMoney(r.deposits) + '</td><td>' + fmtMoney(r.ending) + '</td>' +
           '<td class="' + (gain >= 0 ? 'pos' : 'neg') + '">' + fmtMoneySigned(gain) + '</td>' +
           '<td class="' + (irrY == null ? '' : irrY >= 0 ? 'pos' : 'neg') + '">' + fmtPct(irrY) + '</td>' +
-          '<td class="actions">' +
+          '<td class="actions" onclick="event.stopPropagation()">' +
           iconBtn(r.locked ? 'lock' : 'unlock', r.locked ? 'Locked — click to unlock' : 'Unlocked — click to lock', 'App.toggleLock(' + r.year + ')', { cls: r.locked ? 'locked' : '' }) +
           iconBtn('edit', r.locked ? 'Unlock to edit' : 'Edit', 'App.editYear(' + r.year + ')', { disabled: r.locked }) +
-          iconBtn('trash', r.locked ? 'Unlock to delete' : 'Delete', 'App.deleteYear(' + r.year + ')', { disabled: r.locked }) +
-          '</td></tr>';
+          iconBtn('trash', r.locked ? 'Unlock to delete' : 'Delete', 'App.deleteYear(' + r.year + ')', { disabled: r.locked }) + '</td></tr>';
+        if (expanded) html += overviewYearDetailRow(r);
       }
     });
 
     if (rows.length) {
       const totDep = rows.reduce((s, r) => s + (r.deposits || 0), 0);
       const totGain = rows.reduce((s, r) => s + ((r.ending || 0) - (r.start || 0) - (r.deposits || 0)), 0);
-      html += '</tbody><tfoot><tr><td>Total</td><td></td><td>' + fmtMoney(totDep) + '</td><td>' + fmtMoney(currentBalance()) + '</td>' +
-        '<td class="' + (totGain >= 0 ? 'pos' : 'neg') + '">' + fmtMoneySigned(totGain) + '</td><td>' + fmtPct(overallIRR(rows)) + '</td><td></td></tr></tfoot>';
-    } else {
-      html += '</tbody>';
-    }
+      html += '</tbody><tfoot><tr><td>Total</td><td></td><td>' + fmtMoney(totDep) + '</td><td>' + fmtMoney(currentBalance()) +
+        '</td><td class="' + (totGain >= 0 ? 'pos' : 'neg') + '">' + fmtMoneySigned(totGain) + '</td><td>' + fmtPct(overallIRR(rows)) + '</td><td></td></tr></tfoot>';
+    } else html += '</tbody>';
     html += '</table>';
     tableEl.innerHTML = html;
+    document.querySelectorAll('#ov-table .money-input').forEach(input => bindMoneyInput(input));
     const inp = document.getElementById('ed-start');
     if (inp) inp.focus();
 
@@ -2110,74 +2297,81 @@ function makeAutoBackup({id, extension = '.json', scope, capture, restore, valid
     const rows = sortedRows().filter(r => r.entries && Object.keys(r.entries).length);
     if (!rows.length) return null;
     const latest = rows[rows.length - 1];
+    const cutoff = latest.year - 1;
     const stats = state.accounts.map(a => {
       const yrs = rows.filter(r => r.entries[a.id]);
       if (!yrs.length) return null;
-      const inLatest = !!latest.entries[a.id];
-      const cur = inLatest ? (latest.entries[a.id].end || 0) : (yrs[yrs.length - 1].entries[a.id].end || 0);
-      const dep = yrs.reduce((s, r) => s + (r.entries[a.id].dep || 0), 0);
-      // IRR measured from the end of the first tracked year (start value = that year-end balance)
-      let irr = null;
-      if (yrs.length >= 2) {
+      const lastForAccount = yrs[yrs.length - 1];
+      const cur = parseNum(lastForAccount.entries[a.id].end);
+      const review = accountNeedsFundingReview(a, rows);
+      const recentFirst = yrs[0].year >= cutoff;
+      const explicitFunding = fundingHistory(a).filter(f => parseNum(f.amount) > 0 && !f.appliedToEntry)
+        .reduce((sum, f) => sum + parseNum(f.amount), 0);
+      const trackedDeposits = yrs.reduce((sum, r) => sum + parseNum(r.entries[a.id].dep), 0);
+      let irr = null, gain = null, basis = trackedDeposits + explicitFunding;
+      if (!review && recentFirst && basis > 0) {
+        irr = accountCashFlowIRR(a, yrs);
+        gain = cur - basis;
+      } else if (!review && yrs.length >= 2) {
         const y1 = yrs[0].year;
-        const flows = [{ t: 0, amt: -(yrs[0].entries[a.id].end || 0) }];
-        yrs.slice(1).forEach(r => { if (r.entries[a.id].dep) flows.push({ t: (r.year - y1) - 0.5, amt: -r.entries[a.id].dep }); });
-        flows.push({ t: yrs[yrs.length - 1].year - y1, amt: yrs[yrs.length - 1].entries[a.id].end || 0 });
-        irr = bisect(r => flows.reduce((s, c) => s + c.amt * Math.pow(1 + r, -c.t), 0), -0.999999, 20);
+        const firstBalance = parseNum(yrs[0].entries[a.id].end);
+        const laterDeposits = yrs.slice(1).reduce((sum, r) => sum + parseNum(r.entries[a.id].dep), 0);
+        const flows = [{ t: 0, amt: -firstBalance }];
+        yrs.slice(1).forEach(r => {
+          const dep = parseNum(r.entries[a.id].dep);
+          if (dep) flows.push({ t: (r.year - y1) - 0.5, amt: -dep });
+        });
+        flows.push({ t: yrs[yrs.length - 1].year - y1, amt: cur });
+        irr = bisect(rate => flows.reduce((sum, flow) => sum + flow.amt * Math.pow(1 + rate, -flow.t), 0), -0.999999, 20);
+        gain = cur - firstBalance - laterDeposits;
       }
-      return { a: a, group: accountGroup(a), cur: cur, dep: dep, irr: irr, first: yrs[0].year,
-               series: yrs.map(r => ({ x: r.year, y: r.entries[a.id].end || 0 })) };
+      return {
+        a, group: accountGroup(a), cur, dep: trackedDeposits + explicitFunding, irr, gain, review,
+        first: yrs[0].year, recentFirst, series: yrs.map(r => ({ x: r.year, y: parseNum(r.entries[a.id].end) })),
+      };
     }).filter(Boolean);
-    return { stats: stats, years: rows.length, latestYear: latest.year };
+    return { stats, years: rows.length, latestYear: latest.year, cutoff };
   }
 
   function renderAccountsCard() {
     const el = document.getElementById('ov-accounts');
     const acc = accountStats();
     if (!acc || !acc.stats.length) { el.innerHTML = ''; return; }
-    const total = acc.stats.reduce((s, x) => s + x.cur, 0) || 1;
-
-    // allocation bar + legend: first 4 accounts in the saved order get slots 1–4, the rest fold into "Other" (gray)
+    const total = acc.stats.reduce((sum, item) => sum + item.cur, 0) || 1;
     const top = acc.stats.slice(0, 4);
     const other = acc.stats.slice(4);
     const segs = top.map((x, i) => ({ name: x.a.name, val: x.cur, color: 'var(--series-' + (i + 1) + ')' }));
-    if (other.length) segs.push({ name: 'Other', val: other.reduce((s, x) => s + x.cur, 0), color: 'var(--baseline)' });
-    const bar = '<div class="alloc-bar">' + segs.map(s =>
-      '<i style="flex:0 0 ' + (100 * s.val / total).toFixed(2) + '%;background:' + s.color + '" title="' + esc(s.name) + ' ' + fmtMoney(s.val) + '"></i>').join('') + '</div>' +
-      '<div class="legend">' + segs.map(s =>
-        '<span class="chip"><i style="background:' + s.color + '"></i>' + esc(s.name) + ' <b style="color:var(--text-primary)">' + (100 * s.val / total).toFixed(0) + '%</b></span>').join('') + '</div>';
+    if (other.length) segs.push({ name: 'Other', val: other.reduce((sum, x) => sum + x.cur, 0), color: 'var(--baseline)' });
+    const bar = '<div class="alloc-bar">' + segs.map(s => '<i style="flex:0 0 ' + (100 * s.val / total).toFixed(2) + '%;background:' + s.color + '" title="' + esc(s.name) + ' ' + fmtMoney(s.val) + '"></i>').join('') + '</div>' +
+      '<div class="legend">' + segs.map(s => '<span class="chip"><i style="background:' + s.color + '"></i>' + esc(s.name) + ' <b style="color:var(--text-primary)">' + (100 * s.val / total).toFixed(0) + '%</b></span>').join('') + '</div>';
 
+    const reviewCount = acc.stats.filter(x => x.review).length;
     let table = '<div class="table-scroll" style="margin-top:12px"><table class="data"><thead><tr>' +
-      '<th>Account</th><th>Group</th><th>Balance (' + acc.latestYear + ')</th><th>Share</th><th>Deposits tracked</th><th title="Money-weighted, measured from the end of the first tracked year">IRR</th></tr></thead><tbody>' +
-      acc.stats.map(x =>
-        '<tr><td>' + esc(x.a.name) + '</td><td><span class="account-group-badge">' + esc(x.group) + '</span></td><td>' + fmtMoney(x.cur) + '</td><td>' + (100 * x.cur / total).toFixed(1) + '%</td>' +
-        '<td>' + fmtMoney(x.dep) + '</td><td class="' + (x.irr == null ? '' : x.irr >= 0 ? 'pos' : 'neg') + '">' +
-        (x.irr == null ? '—' : fmtPct(x.irr) + '<span class="note-line" style="display:inline;margin-left:5px">since ' + x.first + '</span>') + '</td></tr>').join('') +
-      '</tbody></table></div>';
+      '<th>Account</th><th>Group</th><th>Balance (' + acc.latestYear + ')</th><th>Share</th><th>Deposits tracked</th><th>Gain / loss</th><th>IRR</th></tr></thead><tbody>' +
+      acc.stats.map(x => {
+        const depCell = x.review
+          ? '<button class="btn btn-sm funding-review-btn" onclick="App.reviewAccountFunding(\'' + x.a.id + '\')">Review needed</button>'
+          : fmtMoney(x.dep) + (!x.recentFirst ? '<span class="note-line">portfolio totals used before ' + acc.cutoff + '</span>' : '');
+        return '<tr><td>' + esc(x.a.name) + '</td><td><span class="account-group-badge">' + esc(x.group) + '</span></td>' +
+          '<td>' + fmtMoney(x.cur) + '</td><td>' + (100 * x.cur / total).toFixed(1) + '%</td><td>' + depCell + '</td>' +
+          '<td class="' + (x.gain == null ? '' : x.gain >= 0 ? 'pos' : 'neg') + '">' + (x.gain == null ? '—' : fmtMoneySigned(x.gain)) + '</td>' +
+          '<td class="' + (x.irr == null ? '' : x.irr >= 0 ? 'pos' : 'neg') + '">' + (x.irr == null ? '—' : fmtPct(x.irr)) + '</td></tr>';
+      }).join('') + '</tbody></table></div>';
 
-    const chartBlock = acc.years >= 2
-      ? '<h2 style="margin-top:20px">Account growth</h2><div id="ov-acc-chart" class="chart"></div>'
+    const reviewNote = reviewCount
+      ? '<div class="lock-banner"><span class="review-needed">' + reviewCount + ' account' + (reviewCount === 1 ? '' : 's') + ' need' + (reviewCount === 1 ? 's' : '') + ' opening deposit review.</span> Gain and IRR stay blank until funding amount and year are entered.</div>'
       : '';
-
-    el.innerHTML = '<div class="card"><div class="card-head"><div><h2>By account</h2>' +
-      '<p class="card-sub">Allocation and per-account performance from your Data Entry history</p></div></div>' +
-      bar + table + chartBlock + '</div>';
+    const chartBlock = acc.years >= 2 ? '<h2 style="margin-top:20px">Account growth</h2><div id="ov-acc-chart" class="chart"></div>' : '';
+    el.innerHTML = '<div class="card"><div class="card-head"><div><h2>By account</h2><p class="card-sub">Allocation and performance from finalized account data</p></div></div>' + reviewNote + bar + table + chartBlock + '</div>';
 
     if (acc.years >= 2) {
-      const series = top.map((x, i) => ({
-        name: x.a.name, color: 'var(--series-' + (i + 1) + ')', points: x.series, markers: 'all',
-      }));
+      const series = top.map((x, i) => ({ name: x.a.name, color: 'var(--series-' + (i + 1) + ')', points: x.series, markers: 'all' }));
       if (other.length) {
         const byYear = {};
         other.forEach(x => x.series.forEach(p => { byYear[p.x] = (byYear[p.x] || 0) + p.y; }));
-        series.push({ name: 'Other', color: 'var(--baseline)',
-          points: Object.keys(byYear).map(y => ({ x: +y, y: byYear[y] })), markers: 'all' });
+        series.push({ name: 'Other', color: 'var(--baseline)', points: Object.keys(byYear).map(y => ({ x: +y, y: byYear[y] })), markers: 'all' });
       }
-      lineChart(document.getElementById('ov-acc-chart'), {
-        series: series, height: 280,
-        xFormat: x => String(x),
-        tooltipTitle: x => 'End of ' + x,
-      });
+      lineChart(document.getElementById('ov-acc-chart'), { series, height: 280, xFormat: x => String(x), tooltipTitle: x => 'End of ' + x });
     }
   }
 
@@ -2203,149 +2397,113 @@ function makeAutoBackup({id, extension = '.json', scope, capture, restore, valid
   /* ---------------- Tab 2: Data entry ---------------- */
 
   function renderEntry() {
-    // accounts list
+    captureEntryDraft(false);
     const accEl = document.getElementById('en-accounts');
-    if (!state.accounts.length) {
-      accEl.innerHTML = '<p class="note">No accounts yet — add your first below.</p>';
-    } else {
-      accEl.innerHTML = '<div class="account-order-list">' + accountBuckets().map(bucket => {
-        const collapsed = isAccountBucketCollapsed(bucket.key);
-        const header = '<button class="account-bucket" ondragover="App.accountDragOver(event,null,\'' + esc(bucket.key) + '\')" ondragleave="App.accountDragLeave(event)" ondrop="App.accountDrop(event,null,\'' + esc(bucket.key) + '\')" onclick="App.toggleAccountBucket(' + esc(JSON.stringify(bucket.key)) + ')"><span>' + (collapsed ? '▸' : '▾') + '</span><b>' + esc(bucket.label) + '</b><span class="count">' + bucket.accounts.length + ' account' + (bucket.accounts.length === 1 ? '' : 's') + '</span></button>';
-        const rows = collapsed ? '' : bucket.accounts.map(a => {
-          const group = accountGroup(a);
-          return '<div class="account-row" data-id="' + esc(a.id) + '" ondragover="App.accountDragOver(event,\'' + a.id + '\',\'' + esc(bucket.key) + '\')" ondragleave="App.accountDragLeave(event)" ondrop="App.accountDrop(event,\'' + a.id + '\',\'' + esc(bucket.key) + '\')">' +
+    const collapsed = state.settings.accountsCollapsed !== false;
+    let body = '';
+    if (!collapsed) {
+      body = '<div class="account-manager-body">' +
+        (state.accounts.length ? '<div class="account-order-list">' + accountBuckets().map(bucket => {
+          const bucketCollapsed = isAccountBucketCollapsed(bucket.key);
+          const header = '<button class="account-bucket" onclick="App.toggleAccountBucket(' + esc(JSON.stringify(bucket.key)) + ')"><span>' + (bucketCollapsed ? '▸' : '▾') + '</span><b>' + esc(bucket.label) + '</b><span class="count">' + bucket.accounts.length + '</span></button>';
+          const rows = bucketCollapsed ? '' : bucket.accounts.map(a => '<div class="account-row" data-id="' + esc(a.id) + '" ondragover="App.accountDragOver(event,\'' + a.id + '\',\'' + esc(bucket.key) + '\')" ondragleave="App.accountDragLeave(event)" ondrop="App.accountDrop(event,\'' + a.id + '\',\'' + esc(bucket.key) + '\')">' +
             '<span class="drag-handle" draggable="true" ondragstart="App.accountDragStart(event,\'' + a.id + '\')" ondragend="App.accountDragEnd(event)" title="Drag to reorder">↕</span>' +
-            '<span class="name">' + esc(a.name) + '<span class="account-group-badge">' + esc(group) + '</span></span>' +
-            accountBucketSelect(a) +
-            iconBtn('history', 'Add / edit this account\'s year-by-year history', 'App.accountHistory(\'' + a.id + '\')') +
-            iconBtn('edit', 'Rename account', 'App.renameAccount(\'' + a.id + '\')') +
-            iconBtn('trash', 'Delete account', 'App.deleteAccount(\'' + a.id + '\')') +
-            '</div>';
-        }).join('');
-        return header + rows;
-      }).join('') + '</div>';
+            '<span class="name">' + esc(a.name) + '<span class="account-group-badge">' + esc(accountGroup(a)) + '</span></span>' + accountBucketSelect(a) +
+            iconBtn('history', 'Edit account history', 'App.accountHistory(\'' + a.id + '\')') + iconBtn('edit', 'Rename account', 'App.renameAccount(\'' + a.id + '\')') + iconBtn('trash', 'Delete account', 'App.deleteAccount(\'' + a.id + '\')') + '</div>').join('');
+          return header + rows;
+        }).join('') + '</div>' : '<p class="note">No accounts yet.</p>') +
+        '<div class="inline-form" style="margin-top:12px"><div class="field" style="flex:1;min-width:180px"><label for="en-new-account">New account name</label>' +
+        '<input id="en-new-account" placeholder="e.g. Vanguard Roth IRA" onkeydown="if(event.key===\'Enter\')App.addAccount()"></div>' +
+        '<button class="btn btn-primary" onclick="App.addAccount()">Add account</button></div></div>';
     }
+    accEl.innerHTML = '<button class="account-manager-toggle" onclick="App.toggleAccountsPanel()"><span><h2 style="margin:0">Accounts</h2><span class="card-sub" style="margin:0">Rename or add accounts without changing saved balances</span></span>' +
+      '<span class="count">' + state.accounts.length + ' account' + (state.accounts.length === 1 ? '' : 's') + ' · ' + (collapsed ? 'Show ▸' : 'Hide ▾') + '</span></button>' + body;
 
-    // year select
     const sel = document.getElementById('en-year-select');
     const years = Object.keys(state.years).map(Number).sort((a, b) => b - a);
     if (entryYear == null && years.length) entryYear = years[0];
-    sel.innerHTML = years.map(y => '<option value="' + y + '"' + (y === entryYear ? ' selected' : '') + '>' + y + '</option>').join('') +
-      '<option value="__new__">＋ Add new year…</option>';
+    sel.innerHTML = years.map(y => '<option value="' + y + '"' + (y === entryYear ? ' selected' : '') + '>' + y + '</option>').join('') + '<option value="__new__">＋ Add new year…</option>';
     if (!years.length) sel.value = '__new__';
-
     renderEntryGrid();
   }
 
   function renderEntryGrid() {
     const el = document.getElementById('en-grid');
     if (!state.accounts.length) {
-      el.innerHTML = '<div class="empty-state"><h3>Add accounts first</h3><p>Once accounts exist, you can enter each one\'s deposits and year-end balance here.</p></div>';
+      el.innerHTML = '<div class="empty-state"><h3>Add accounts first</h3><p>Open Accounts above and add at least one account.</p></div>';
       return;
     }
     if (entryYear == null || !state.years[entryYear]) {
-      el.innerHTML = '<div class="empty-state"><h3>No year selected</h3><p>Pick a year above, or add a new one.</p>' +
-        '<button class="btn btn-primary" onclick="App.entryAddYear()">＋ Add year</button></div>';
+      el.innerHTML = '<div class="empty-state"><h3>No year selected</h3><p>Pick a year above, or add a new one.</p><button class="btn btn-primary" onclick="App.entryAddYear()">＋ Add year</button></div>';
       return;
     }
     const yr = state.years[entryYear];
+    const draft = entryDraftFor(entryYear, true);
+    const locked = !!yr.locked;
+    const detailed = usesDetailedDeposits(entryYear);
     const rows = sortedRows();
     const prev = rows.filter(r => r.year < entryYear).pop();
-    const entries = yr.entries || {};
-    const locked = !!yr.locked;
-    const accountTotals = entryAccountTotals(yr);
-    const overviewDep = yr.deposits == null ? accountTotals.dep : yr.deposits;
-    const overviewEnd = yr.ending == null ? accountTotals.end : yr.ending;
-    const depAuto = Math.round(overviewDep || 0) === Math.round(accountTotals.dep || 0);
-    const endAuto = Math.round(overviewEnd || 0) === Math.round(accountTotals.end || 0);
+    const totals = draftTotals(draft);
+    el.dataset.entryYear = String(entryYear);
+    el.dataset.draftActive = locked ? '0' : '1';
 
-    let html = '';
-    if (locked) {
-      html += '<div class="lock-banner">' + ICONS.lock + ' <span><b>' + entryYear + ' is locked.</b> Unlock it (button below, or in the Overview tab) to make changes.</span></div>';
-    }
-    html += '<div class="entry-total-panel">' +
-      '<div class="field"><label for="en-start">Starting balance for ' + entryYear + ' ($)</label>' +
-      '<input id="en-start" value="' + Math.round(yr.start || 0) + '"' + (locked ? ' disabled' : '') + '>' +
-      '<span class="hint">' + (prev ? 'defaults from ' + prev.year + ' ending balance' : 'balance at start of year') + '</span></div>' +
-      '<div class="field"><label for="en-total-dep">Overview deposits ($)</label>' +
-      '<input id="en-total-dep" data-auto="' + (depAuto ? '1' : '0') + '" value="' + Math.round(overviewDep || 0) + '"' + (locked ? ' disabled' : '') + '>' +
-      '<div class="entry-total-diff" id="en-dep-diff"></div></div>' +
-      '<div class="field"><label for="en-total-end">Overview balance ($)</label>' +
-      '<input id="en-total-end" data-auto="' + (endAuto ? '1' : '0') + '" value="' + Math.round(overviewEnd || 0) + '"' + (locked ? ' disabled' : '') + '>' +
-      '<div class="entry-total-diff" id="en-end-diff"></div></div>' +
-      '<div class="field"><label for="en-asof">As-of date</label>' +
-      '<input id="en-asof" type="date" value="' + esc(asOfFor({ year: entryYear, asOf: yr.asOf })) + '"' + (locked ? ' disabled' : '') + '>' +
-      '<span class="hint">date for the Overview balance</span></div>' +
-      '</div>';
-
-    html += '<div class="table-scroll"><table class="data"><thead><tr><th>Account</th><th>Deposits in ' + entryYear + '</th><th>Account balance</th></tr></thead><tbody>';
+    let html = locked ? '<div class="lock-banner">' + ICONS.lock + ' <span><b>' + entryYear + ' is locked.</b> Unlock entries to make changes.</span></div>' : '';
+    html += '<div class="table-scroll"><table class="data"><thead><tr><th>Account</th><th>' + (detailed ? 'Deposits in ' + entryYear : 'Deposit history') + '</th><th>Year-end account balance</th></tr></thead><tbody>';
     accountBuckets().forEach(bucket => {
-      const collapsed = isAccountBucketCollapsed(bucket.key);
-      html += '<tr class="account-bucket-row"><td colspan="3"><button class="account-bucket" ondragover="App.accountDragOver(event,null,\'' + esc(bucket.key) + '\')" ondragleave="App.accountDragLeave(event)" ondrop="App.accountDrop(event,null,\'' + esc(bucket.key) + '\')" onclick="App.toggleAccountBucket(' + esc(JSON.stringify(bucket.key)) + ')"><span>' + (collapsed ? '▸' : '▾') + '</span><b>' + esc(bucket.label) + '</b><span class="count">' + bucket.accounts.length + ' account' + (bucket.accounts.length === 1 ? '' : 's') + '</span></button></td></tr>';
+      const bucketCollapsed = isAccountBucketCollapsed(bucket.key);
+      html += '<tr class="account-bucket-row"><td colspan="3"><button class="account-bucket" onclick="App.toggleAccountBucket(' + esc(JSON.stringify(bucket.key)) + ')"><span>' + (bucketCollapsed ? '▸' : '▾') + '</span><b>' + esc(bucket.label) + '</b><span class="count">' + bucket.accounts.length + '</span></button></td></tr>';
       bucket.accounts.forEach(a => {
-        const group = accountGroup(a);
-        const e = entries[a.id] || { dep: '', end: '' };
-        html += '<tr' + (collapsed ? ' class="account-row-hidden"' : '') + '><td>' + esc(a.name) + '<span class="account-group-badge">' + esc(group) + '</span></td>' +
-          '<td><input class="cell-input en-dep" data-id="' + esc(a.id) + '" value="' + (e.dep === '' ? '' : Math.round(e.dep)) + '" placeholder="0"' + (locked ? ' disabled' : '') + '></td>' +
-          '<td><input class="cell-input en-end" data-id="' + esc(a.id) + '" value="' + (e.end === '' ? '' : Math.round(e.end)) + '" placeholder="0"' + (locked ? ' disabled' : '') + '></td></tr>';
+        const e = draft.entries[a.id] || { dep: 0, end: 0 };
+        const depCell = detailed
+          ? '<input class="cell-input en-dep money-input" inputmode="numeric" data-id="' + esc(a.id) + '" value="' + fmtMoneyInput(e.dep || '') + '" placeholder="0"' + (locked ? ' disabled' : '') + '>'
+          : '<span class="note">Uses total portfolio deposits below</span>';
+        html += '<tr' + (bucketCollapsed ? ' class="account-row-hidden"' : '') + '><td>' + esc(a.name) + '<span class="account-group-badge">' + esc(accountGroup(a)) + '</span></td><td>' + depCell + '</td>' +
+          '<td><input class="cell-input en-end money-input" inputmode="numeric" data-id="' + esc(a.id) + '" value="' + fmtMoneyInput(e.end || '') + '" placeholder="0"' + (locked ? ' disabled' : '') + '></td></tr>';
       });
     });
-    html += '</tbody><tfoot><tr><td>Account rows total</td><td id="en-tot-dep">—</td><td id="en-tot-end">—</td></tr></tfoot></table></div>';
+    html += '</tbody><tfoot><tr><td>Account rows total</td><td id="en-tot-dep">' + (detailed ? fmtMoney(totals.dep) : 'Portfolio total below') + '</td><td id="en-tot-end">' + fmtMoney(totals.end) + '</td></tr></tfoot></table></div>';
 
-    html += '<div class="inline-form" style="margin-top:16px;justify-content:space-between;width:100%">' +
-      '<div style="display:flex;gap:8px">' +
-      '<button class="btn btn-primary" onclick="App.saveEntry()"' + (locked ? ' disabled style="opacity:.5;cursor:not-allowed"' : '') + '>Save → updates Overview</button>' +
-      '<button class="btn" onclick="App.useAccountTotals()"' + (locked ? ' disabled style="opacity:.5;cursor:not-allowed"' : '') + ' title="Copy the account-row totals into the Overview totals above">Use account totals</button>' +
-      '<button class="btn" onclick="App.pasteBalances()"' + (locked ? ' disabled style="opacity:.5;cursor:not-allowed"' : '') + ' title="Paste account/deposit/ending rows copied from a spreadsheet">Paste balances</button>' +
-      '<button class="btn" onclick="App.toggleLock(' + entryYear + ')">' + (locked ? 'Unlock ' + entryYear : 'Lock ' + entryYear) + '</button>' +
-      '</div>' +
-      '<span class="note" id="en-sync-note"></span></div>';
+    html += '<div class="entry-total-panel">' +
+      '<div class="field"><label for="en-start">Starting balance for ' + entryYear + ' ($)</label><input id="en-start" class="money-input" inputmode="numeric" value="' + fmtMoneyInput(draft.start || 0) + '"' + (locked ? ' disabled' : '') + '><span class="hint">' + (prev ? 'defaults from ' + prev.year + ' ending balance' : 'balance at start of year') + '</span></div>' +
+      '<div class="field"><label for="en-total-dep">Portfolio deposits ($)</label><input id="en-total-dep" class="money-input" inputmode="numeric" value="' + fmtMoneyInput(detailed ? totals.dep : draft.totalDeposits) + '"' + (detailed ? ' readonly' : '') + (locked ? ' disabled' : '') + '><span class="hint">' + (detailed ? 'auto-calculated from account deposits' : 'historical total; account allocation not required') + '</span></div>' +
+      '<div class="field"><label for="en-total-end">Portfolio ending balance ($)</label><input id="en-total-end" value="' + fmtMoneyInput(totals.end) + '" readonly><span class="hint">auto-calculated from account balances</span></div>' +
+      '<div class="field"><label for="en-asof">As-of date</label><input id="en-asof" type="date" value="' + esc(draft.asOf || defaultAsOfDate(entryYear)) + '"' + (locked ? ' disabled' : '') + '><span class="hint">date used in Portfolio Overview</span></div></div>';
+
+    html += '<div class="entry-actions"><button class="btn" onclick="App.saveEntryProgress()"' + (locked ? ' disabled' : '') + '>Save progress</button>' +
+      '<button class="btn btn-primary" onclick="App.finalizeEntryYear()"' + (locked ? ' disabled' : '') + '>Finalize year progress</button>' +
+      '<button class="btn" onclick="App.lockEntryYear()">' + (locked ? 'Unlock entries' : 'Lock entries') + '</button>' +
+      '<span class="entry-draft-status" id="en-draft-status">' + (draft.savedAt ? 'Progress saved locally · Overview unchanged' : 'Changes auto-save as progress') + '</span></div>';
 
     el.innerHTML = html;
-    el.querySelectorAll('.en-dep, .en-end').forEach(i => i.addEventListener('input', updateEntryTotals));
-    ['en-total-dep', 'en-total-end'].forEach(id => {
-      const input = document.getElementById(id);
-      if (input) input.addEventListener('input', () => { input.dataset.auto = '0'; updateEntryTotals(); });
-    });
+    el.querySelectorAll('.money-input:not([readonly])').forEach(input => bindMoneyInput(input, () => { updateEntryTotals(); scheduleEntryDraftSave(); }));
+    const asOf = document.getElementById('en-asof');
+    if (asOf) asOf.addEventListener('change', scheduleEntryDraftSave);
     updateEntryTotals();
-  }
-
-  function entryAccountTotals(yr) {
-    let dep = 0, end = 0;
-    Object.values((yr && yr.entries) || {}).forEach(e => {
-      dep += e.dep || 0;
-      end += e.end || 0;
-    });
-    return { dep: dep, end: end };
-  }
-
-  function fmtSignedMoney(v) {
-    return (v > 0 ? '+' : '') + fmtMoney(v);
   }
 
   function updateEntryTotals() {
     const el = document.getElementById('en-grid');
     if (!el) return;
     let dep = 0, end = 0;
-    el.querySelectorAll('.en-dep').forEach(i => dep += parseNum(i.value));
-    el.querySelectorAll('.en-end').forEach(i => end += parseNum(i.value));
-    const td = document.getElementById('en-tot-dep'), te = document.getElementById('en-tot-end');
-    if (td) td.textContent = fmtMoney(dep);
-    if (te) te.textContent = fmtMoney(end);
+    el.querySelectorAll('.en-dep').forEach(input => dep += parseNum(input.value));
+    el.querySelectorAll('.en-end').forEach(input => end += parseNum(input.value));
+    const td = document.getElementById('en-tot-dep');
+    const te = document.getElementById('en-tot-end');
     const depInput = document.getElementById('en-total-dep');
     const endInput = document.getElementById('en-total-end');
-    if (depInput && depInput.dataset.auto === '1') depInput.value = Math.round(dep);
-    if (endInput && endInput.dataset.auto === '1') endInput.value = Math.round(end);
-    const depDiff = document.getElementById('en-dep-diff');
-    const endDiff = document.getElementById('en-end-diff');
-    if (depDiff && depInput) {
-      const diff = parseNum(depInput.value) - dep;
-      depDiff.textContent = diff ? 'Account rows: ' + fmtMoney(dep) + ' (' + fmtSignedMoney(diff) + ' override)' : 'Matches account rows';
-    }
-    if (endDiff && endInput) {
-      const diff = parseNum(endInput.value) - end;
-      endDiff.textContent = diff ? 'Account rows: ' + fmtMoney(end) + ' (' + fmtSignedMoney(diff) + ' override)' : 'Matches account rows';
-    }
+    if (td && usesDetailedDeposits(entryYear)) td.textContent = fmtMoney(dep);
+    if (te) te.textContent = fmtMoney(end);
+    if (depInput && depInput.readOnly) depInput.value = fmtMoneyInput(dep);
+    if (endInput) endInput.value = fmtMoneyInput(end);
+  }
+
+  function entryAccountTotals(yr) {
+    let dep = 0, end = 0;
+    Object.values((yr && yr.entries) || {}).forEach(e => {
+      dep += parseNum(e.dep);
+      end += parseNum(e.end);
+    });
+    return { dep, end };
   }
 
   /* ---------------- Tab 3: Analysis ---------------- */
@@ -2582,6 +2740,7 @@ function makeAutoBackup({id, extension = '.json', scope, capture, restore, valid
 
     /* --- tabs --- */
     showTab(name) {
+      captureEntryDraft(false);
       currentTab = name;
       document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
       document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === 'tab-' + name));
@@ -2661,6 +2820,7 @@ function makeAutoBackup({id, extension = '.json', scope, capture, restore, valid
       });
       if (!ok) return;
       delete state.years[y];
+      if (state.settings.entryDrafts) delete state.settings.entryDrafts[String(y)];
       if (entryYear === y) entryYear = null;
       save(); renderAll();
       toast(y + ' deleted');
@@ -2712,40 +2872,40 @@ function makeAutoBackup({id, extension = '.json', scope, capture, restore, valid
     },
 
     /* --- data entry --- */
+    toggleAccountsPanel() {
+      captureEntryDraft(false);
+      state.settings.accountsCollapsed = !(state.settings.accountsCollapsed !== false);
+      save(); renderEntry();
+    },
     toggleAccountBucket(key) {
+      captureEntryDraft(false);
       state.settings.collapsedAccountBuckets = state.settings.collapsedAccountBuckets || {};
       state.settings.collapsedAccountBuckets[key] = !state.settings.collapsedAccountBuckets[key];
       save(); renderAll();
     },
     setAccountBucket(id, key) {
+      captureEntryDraft(false);
       const acc = state.accounts.find(a => a.id === id);
       if (!acc) return;
-      if (key) acc.bucket = key;
-      else delete acc.bucket;
+      if (key) acc.bucket = key; else delete acc.bucket;
       save(); renderAll();
       toast('Account category updated');
     },
     accountDragStart(e, id) {
       accountDragId = id;
-      if (e && e.dataTransfer) {
-        e.dataTransfer.effectAllowed = 'move';
-        e.dataTransfer.setData('text/plain', id);
-      }
-      const row = e && e.currentTarget && e.currentTarget.closest ? e.currentTarget.closest('.account-row') : e && e.currentTarget;
+      if (e && e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', id); }
+      const row = e && e.currentTarget && e.currentTarget.closest ? e.currentTarget.closest('.account-row') : null;
       if (row) row.classList.add('dragging');
     },
-    accountDragOver(e, id, bucketKey) {
+    accountDragOver(e, id) {
       if (!accountDragId || accountDragId === id) return;
       e.preventDefault();
-      if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
       if (e.currentTarget) e.currentTarget.classList.add('drag-over');
     },
-    accountDragLeave(e) {
-      if (e && e.currentTarget) e.currentTarget.classList.remove('drag-over');
-    },
+    accountDragLeave(e) { if (e && e.currentTarget) e.currentTarget.classList.remove('drag-over'); },
     accountDrop(e, id, bucketKey) {
       e.preventDefault();
-      document.querySelectorAll('.account-row.drag-over, .account-bucket.drag-over').forEach(r => r.classList.remove('drag-over'));
+      captureEntryDraft(false);
       const fromId = accountDragId || (e.dataTransfer && e.dataTransfer.getData('text/plain'));
       accountDragId = null;
       if (!fromId || fromId === id) return;
@@ -2753,54 +2913,31 @@ function makeAutoBackup({id, extension = '.json', scope, capture, restore, valid
       if (from < 0) return;
       const moved = state.accounts.splice(from, 1)[0];
       if (bucketKey) moved.bucket = bucketKey;
-      let to = id ? state.accounts.findIndex(a => a.id === id) : -1;
-      if (to < 0 && bucketKey) {
-        to = state.accounts.findIndex(a => accountBucket(a).key === bucketKey);
-        if (to < 0) to = state.accounts.length;
-      }
+      let to = id ? state.accounts.findIndex(a => a.id === id) : state.accounts.length;
       if (to < 0) to = state.accounts.length;
       state.accounts.splice(to, 0, moved);
       save(); renderAll();
-      toast(bucketKey ? 'Account moved to ' + accountBucketLabel(bucketKey) : 'Account order saved');
+      toast('Account order saved');
     },
-    accountDragEnd(e) {
+    accountDragEnd() {
       accountDragId = null;
-      document.querySelectorAll('.account-row.dragging, .account-row.drag-over, .account-bucket.drag-over').forEach(r => r.classList.remove('dragging', 'drag-over'));
-    },
-    useAccountTotals() {
-      const dep = document.getElementById('en-tot-dep');
-      const end = document.getElementById('en-tot-end');
-      const depInput = document.getElementById('en-total-dep');
-      const endInput = document.getElementById('en-total-end');
-      if (!depInput || !endInput) return;
-      let depTotal = 0, endTotal = 0;
-      document.querySelectorAll('.en-dep').forEach(i => depTotal += parseNum(i.value));
-      document.querySelectorAll('.en-end').forEach(i => endTotal += parseNum(i.value));
-      depInput.value = Math.round(depTotal);
-      endInput.value = Math.round(endTotal);
-      depInput.dataset.auto = '1';
-      endInput.dataset.auto = '1';
-      updateEntryTotals();
-      toast('Overview totals now follow account rows');
+      document.querySelectorAll('.account-row.dragging, .account-row.drag-over').forEach(row => row.classList.remove('dragging', 'drag-over'));
     },
     addAccount() {
+      captureEntryDraft(false);
       const inp = document.getElementById('en-new-account');
-      const name = inp.value.trim();
-      if (!name) { inp.focus(); return; }
-      state.accounts.push({ id: 'a' + Date.now().toString(36) + Math.floor(Math.random() * 1e4).toString(36), name: name });
-      inp.value = '';
+      const name = inp && inp.value.trim();
+      if (!name) { if (inp) inp.focus(); return; }
+      state.accounts.push({ id: 'a' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36), name });
       save(); renderAll();
-      toast('Account added');
+      toast('Account added; existing balances stayed linked');
     },
-
-    async renameAccount(id) {
+    renameAccount(id) {
+      captureEntryDraft(false);
       const acc = state.accounts.find(a => a.id === id);
-      if (!acc) return;
       const row = document.querySelector('.account-row[data-id="' + id + '"]');
-      if (!row) return;
-      row.innerHTML = '<input value="' + esc(acc.name) + '" id="ren-' + id + '">' +
-        iconBtn('check', 'Save name', 'App.renameAccountSave(\'' + id + '\')') +
-        iconBtn('x', 'Cancel', 'App.renderAll()');
+      if (!acc || !row) return;
+      row.innerHTML = '<input value="' + esc(acc.name) + '" id="ren-' + id + '">' + iconBtn('check', 'Save name', 'App.renameAccountSave(\'' + id + '\')') + iconBtn('x', 'Cancel', 'App.renderAll()');
       const inp = document.getElementById('ren-' + id);
       inp.focus(); inp.select();
       inp.addEventListener('keydown', e => { if (e.key === 'Enter') App.renameAccountSave(id); });
@@ -2810,230 +2947,158 @@ function makeAutoBackup({id, extension = '.json', scope, capture, restore, valid
       const inp = document.getElementById('ren-' + id);
       if (acc && inp && inp.value.trim()) acc.name = inp.value.trim();
       save(); renderAll();
+      toast('Account renamed across all years');
     },
-
     async deleteAccount(id) {
+      captureEntryDraft(false);
       const acc = state.accounts.find(a => a.id === id);
       if (!acc) return;
       const usedYears = Object.keys(state.years).filter(y => state.years[y].entries && state.years[y].entries[id]);
-      const ok = await confirmDialog({
-        title: 'Delete account?',
-        message: 'Delete "' + esc(acc.name) + '"' + (usedYears.length ? ' and its entries in ' + usedYears.join(', ') + '? Year totals already saved to the Overview are kept as-is.' : '?'),
-        confirmText: 'Delete account', danger: true,
-      });
+      const ok = await confirmDialog({ title: 'Delete account?', message: 'Delete "' + esc(acc.name) + '"' + (usedYears.length ? ' and its entries in ' + usedYears.join(', ') + '?' : '?'), confirmText: 'Delete account', danger: true });
       if (!ok) return;
       state.accounts = state.accounts.filter(a => a.id !== id);
       Object.values(state.years).forEach(yr => { if (yr.entries) delete yr.entries[id]; });
+      Object.values(state.settings.entryDrafts || {}).forEach(draft => { if (draft.entries) delete draft.entries[id]; });
       save(); renderAll();
       toast('Account deleted');
     },
-
     entryYearChanged(val) {
+      captureEntryDraft(false);
       if (val === '__new__') { App.entryAddYear(); return; }
       entryYear = Number(val);
-      renderAll();
+      save(); renderAll();
     },
-
     async entryAddYear() {
+      captureEntryDraft(false);
       const y = await App.addYearFlow();
-      if (y == null) { renderAll(); return; }   // also resets the select away from "＋ Add new year…"
+      if (y == null) { renderAll(); return; }
       entryYear = y;
-      renderAll();
+      entryDraftFor(y, true);
+      save(); renderAll();
       toast(y + ' added');
     },
-
-    // Paste a block of "Account, deposits, ending" rows (straight from a spreadsheet)
-    // into the selected year's grid. Fills the inputs for review — Save commits.
-    async pasteBalances() {
-      const yr = state.years[entryYear];
-      if (!yr || yr.locked) return;
-      const text = await textareaDialog({
-        title: 'Paste balances for ' + entryYear,
-        message: 'One row per account, copied straight from a spreadsheet:<br>' +
-          '<b>Account name, deposits, ending balance</b> — or just <b>Account name, ending balance</b> (deposits left untouched). ' +
-          'Tabs, commas or semicolons all work; a header row is fine. Accounts are matched by name; unknown names can be added.',
-        placeholder: '401(k)\t15500\t158000\nRoth IRA\t7000\t71500\nBrokerage\t8000\t55000',
-        confirmText: 'Fill grid',
-      });
-      if (text == null) return;
-      const parsed = [];
-      text.split(/\r?\n/).forEach(line => {
-        if (!line.trim()) return;
-        const cells = line.split(/[\t;,]/).map(c => c.replace(/^\s*"|"\s*$/g, '').trim());
-        if (cells.length < 2 || !cells[0]) return;
-        if (/^account/i.test(cells[0]) && /(deposit|ending|balance)/i.test(cells.slice(1).join(' '))) return; // header row
-        if (cells.length >= 3) parsed.push({ name: cells[0], dep: parseNum(cells[1]), end: parseNum(cells[2]) });
-        else parsed.push({ name: cells[0], dep: null, end: parseNum(cells[1]) });
-      });
-      if (!parsed.length) { toast('No usable rows found'); return; }
-      const norm = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
-      const unknown = parsed.filter(r => !state.accounts.some(a => norm(a.name) === norm(r.name)));
-      const addedIds = [];
-      if (unknown.length) {
-        const ok = await confirmDialog({
-          title: 'Add ' + unknown.length + ' new account' + (unknown.length > 1 ? 's' : '') + '?',
-          message: 'Not in your account list yet: <b>' + unknown.map(u => esc(u.name)).join(', ') + '</b>. Add them and continue filling?',
-          confirmText: 'Add & fill', danger: false,
-        });
-        if (!ok) return;
-        unknown.forEach(u => {
-          const id = 'a' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36);
-          state.accounts.push({ id: id, name: u.name });
-          addedIds.push(id);
-        });
-      }
-      const reviewRows = parsed.map(r => {
-        const acc = state.accounts.find(a => norm(a.name) === norm(r.name));
-        if (!acc) return '';
-        const current = (yr.entries && yr.entries[acc.id]) || { dep: 0, end: 0 };
-        const nextDep = r.dep == null ? current.dep || 0 : r.dep;
-        const nextEnd = r.end;
-        return '<tr><td>' + esc(acc.name) + '<span class="account-group-badge">' + esc(accountGroup(acc)) + '</span></td>' +
-          '<td>' + (r.dep == null ? '<span class="note">keep</span> ' : '') + fmtMoney(current.dep || 0) + ' → <b>' + fmtMoney(nextDep) + '</b></td>' +
-          '<td>' + fmtMoney(current.end || 0) + ' → <b>' + fmtMoney(nextEnd) + '</b></td></tr>';
-      }).join('');
-      const choice = await choiceDialog({
-        title: 'Review pasted balances',
-        message: 'Check the changes for <b>' + entryYear + '</b> before they fill the grid. You can still edit any value before pressing Save.',
-        body: '<div class="review-table"><table class="data"><thead><tr><th>Account</th><th>Deposits</th><th>Ending balance</th></tr></thead><tbody>' + reviewRows + '</tbody></table></div>',
-        buttons: [
-          { id: 'cancel', label: 'Cancel' },
-          { id: 'apply', label: 'Fill grid', cls: 'btn-primary' },
-        ],
-      });
-      if (choice !== 'apply') {
-        if (addedIds.length) state.accounts = state.accounts.filter(a => !addedIds.includes(a.id));
-        return;
-      }
-      if (addedIds.length) save();
-      renderEntry();   // grid now includes any new accounts
-      let filled = 0;
-      parsed.forEach(r => {
-        const acc = state.accounts.find(a => norm(a.name) === norm(r.name));
-        if (!acc) return;
-        const depInp = document.querySelector('.en-dep[data-id="' + acc.id + '"]');
-        const endInp = document.querySelector('.en-end[data-id="' + acc.id + '"]');
-        if (endInp) { endInp.value = Math.round(r.end); filled++; }
-        if (depInp && r.dep != null) depInp.value = Math.round(r.dep);
-      });
-      updateEntryTotals();
-      toast('Filled ' + filled + ' account' + (filled === 1 ? '' : 's') + ' — review, then Save');
+    saveEntryProgress() {
+      const draft = captureEntryDraft(false);
+      if (!draft) return;
+      save(); renderEntryGrid();
+      toast('Progress saved; Portfolio Overview unchanged');
     },
+    async finalizeEntryYear() {
+      const yr = state.years[entryYear];
+      if (!yr || yr.locked) return false;
+      const draft = captureEntryDraft(false) || entryDraftFor(entryYear, true);
+      let issues = fundingIssuesForEntries(entryYear, draft.entries);
+      for (const id of issues) await App.reviewAccountFunding(id, { year: entryYear, draft: true });
+      const refreshed = entryDraftFor(entryYear, true);
+      issues = fundingIssuesForEntries(entryYear, refreshed.entries);
+      if (issues.length) {
+        toast('Enter opening funding for each new account before finalizing');
+        renderAll();
+        return false;
+      }
+      const totals = draftTotals(refreshed);
+      yr.start = parseNum(refreshed.start);
+      yr.entries = cloneEntries(refreshed.entries);
+      yr.deposits = usesDetailedDeposits(entryYear) ? totals.dep : parseNum(refreshed.totalDeposits);
+      yr.ending = totals.end;
+      yr.asOf = refreshed.asOf || defaultAsOfDate(entryYear);
+      delete state.settings.entryDrafts[String(entryYear)];
+      const grid = document.getElementById('en-grid');
+      if (grid) grid.dataset.draftActive = '0';
+      save(); renderAll();
+      toast(entryYear + ' finalized; Overview updated');
+      return true;
+    },
+    async lockEntryYear() {
+      const yr = state.years[entryYear];
+      if (!yr) return;
+      if (yr.locked) { await App.toggleLock(entryYear); return; }
+      const finalized = await App.finalizeEntryYear();
+      if (!finalized) return;
+      state.years[entryYear].locked = true;
+      save(); renderAll();
+      toast(entryYear + ' finalized and locked');
+    },
+    toggleYearDetails(y) {
+      state.settings.expandedYears = state.settings.expandedYears || {};
+      state.settings.expandedYears[y] = !state.settings.expandedYears[y];
+      save(); renderOverview();
+    },
+    async reviewAccountFunding(id, options) {
+      const acc = state.accounts.find(a => a.id === id);
+      if (!acc) return false;
+      const opts = options || {};
+      const rows = sortedRows().filter(r => r.entries && r.entries[id]);
+      const targetYear = Number(opts.year || (rows.length ? rows[rows.length - 1].year : latestKnownYear()));
+      const amountText = await promptDialog({
+        title: 'Opening deposit for ' + esc(acc.name),
+        message: 'This account appears in ' + targetYear + ' but was not listed in ' + (targetYear - 1) + '. Enter the amount contributed or transferred into the account so its balance is not treated as investment gain.',
+        placeholder: 'amount', confirmText: 'Next',
+      });
+      if (amountText === null) return false;
+      const amount = parseNum(amountText);
+      if (!(amount > 0)) { toast('Enter an opening deposit greater than $0'); return false; }
+      const yearText = await promptDialog({
+        title: 'Funding year',
+        message: 'Which year was the ' + fmtMoney(amount) + ' opening funding made? Before last year, this is used for account gain/IRR only; portfolio deposits continue to use the saved total history.',
+        placeholder: String(targetYear), confirmText: 'Save funding',
+      });
+      if (yearText === null) return false;
+      const fundingYear = parseInt(String(yearText).trim(), 10);
+      if (!fundingYear || fundingYear < 1900 || fundingYear > targetYear) { toast('Enter a valid funding year through ' + targetYear); return false; }
 
-    // Add / edit a single account's full history at once: paste "Year, deposits, ending"
-    // rows and they're distributed across each year's per-account entries. Years that
-    // don't exist yet are created (start chained from the nearest earlier year); each
-    // affected year's totals are recomputed from its per-account entries.
+      acc.fundingHistory = fundingHistory(acc).filter(f => f.kind !== 'opening');
+      let appliedToEntry = false;
+      if (fundingYear === targetYear) {
+        if (opts.draft) {
+          const draft = entryDraftFor(targetYear, true);
+          draft.entries[id] = draft.entries[id] || { dep: 0, end: 0 };
+          draft.entries[id].dep = amount;
+          draft.savedAt = Date.now();
+          appliedToEntry = true;
+        } else if (state.years[targetYear] && state.years[targetYear].entries && state.years[targetYear].entries[id]) {
+          state.years[targetYear].entries[id].dep = amount;
+          if (usesDetailedDeposits(targetYear)) state.years[targetYear].deposits = entryAccountTotals(state.years[targetYear]).dep;
+          appliedToEntry = true;
+        }
+      }
+      acc.fundingHistory.push({ kind: 'opening', amount, year: fundingYear, appliedToEntry, savedAt: Date.now() });
+      save(); renderAll();
+      toast('Opening funding saved; gain and IRR recalculated');
+      return true;
+    },
     async accountHistory(id) {
+      captureEntryDraft(false);
       const acc = state.accounts.find(a => a.id === id);
       if (!acc) return;
-      // pre-fill with this account's existing history so it can be reviewed / edited
-      const existing = sortedRows()
-        .filter(r => r.entries && r.entries[id])
+      const existing = sortedRows().filter(r => r.entries && r.entries[id])
         .map(r => [r.year, Math.round(r.entries[id].dep || 0), Math.round(r.entries[id].end || 0)].join(', '));
-      const text = await textareaDialog({
+      const input = await textareaDialog({
         title: 'History for ' + esc(acc.name),
-        message: 'One row per year for <b>' + esc(acc.name) + '</b>, copied straight from a spreadsheet:<br>' +
-          '<b>Year, deposits, ending balance</b> — or just <b>Year, ending balance</b> (deposits left at 0). ' +
-          'Commas, semicolons or tabs all work; a header row is fine. Missing years are created; each year\'s ' +
-          'totals are recomputed from its accounts. Locked years are skipped.',
-        placeholder: '2019, 12000, 48000\n2020, 13000, 65500\n2021, 14000, 82000',
-        value: existing.join('\n'),
-        confirmText: 'Save history',
+        message: 'Enter one row per year: <b>Year, deposits, ending balance</b>. For years before last year, deposits remain tracked by the saved portfolio total.',
+        placeholder: '2025, 12000, 48000\n2026, 13000, 65500', value: existing.join('\n'), confirmText: 'Save history',
       });
-      if (text == null) return;
+      if (input == null) return;
       const parsed = [];
-      text.split(/\r?\n/).forEach(line => {
-        if (!line.trim()) return;
-        const cells = line.split(/[,;\t]/).map(c => c.replace(/["$\s]/g, ''));
-        if (!cells.length || /year/i.test(cells[0])) return;   // header row
+      input.split(/\r?\n/).forEach(line => {
+        const cells = line.split(/[,;\t]/).map(cell => cell.replace(/["$\s]/g, ''));
         const y = parseInt(cells[0], 10);
-        if (!y || y < 1900 || y > 2200) return;
-        if (cells.length >= 3) parsed.push({ y: y, dep: parseNum(cells[1]), end: parseNum(cells[2]) });
-        else if (cells.length === 2) parsed.push({ y: y, dep: null, end: parseNum(cells[1]) });
+        if (!y || y < 1900 || y > 2200 || cells.length < 2) return;
+        parsed.push({ y, dep: cells.length >= 3 ? parseNum(cells[1]) : 0, end: parseNum(cells[cells.length - 1]) });
       });
       if (!parsed.length) { toast('No usable rows found'); return; }
-      parsed.sort((a, b) => a.y - b.y);
-
-      let added = 0, updated = 0, lockedSkipped = 0;
-      const affected = new Set(), addedYears = [];
-      const priorTotals = {};
-      parsed.forEach(r => {
-        let yr = state.years[r.y];
-        if (yr && yr.locked) { lockedSkipped++; return; }
-        let created = false;
-        if (!yr) {
-          const before = sortedRows().filter(x => x.year < r.y).pop();
-          const after = sortedRows().filter(x => x.year > r.y)[0];
-          const start = before ? before.ending || 0 : 0;
-          const ending = after ? after.start || 0 : start;
-          yr = state.years[r.y] = { start: start, deposits: 0, ending: ending, asOf: defaultAsOfDate(r.y), locked: false, entries: null };
-          created = true;
-          added++; addedYears.push(r.y);
-        } else {
-          updated++;
-        }
-        if (!priorTotals[r.y]) {
-          const totals = entryAccountTotals(yr);
-          priorTotals[r.y] = { dep: totals.dep, end: totals.end, overviewDep: yr.deposits || 0, overviewEnd: yr.ending || 0, created: created };
-        }
-        if (!yr.entries) yr.entries = {};
-        yr.entries[id] = { dep: r.dep == null ? (yr.entries[id] ? yr.entries[id].dep || 0 : 0) : r.dep, end: r.end };
-        affected.add(r.y);
+      parsed.forEach(item => {
+        if (!state.years[item.y]) state.years[item.y] = { start: 0, deposits: 0, ending: 0, asOf: defaultAsOfDate(item.y), locked: false, entries: {} };
+        const yr = state.years[item.y];
+        if (yr.locked) return;
+        yr.entries = yr.entries || {};
+        yr.entries[id] = { dep: usesDetailedDeposits(item.y) ? item.dep : 0, end: item.end };
+        const totals = entryAccountTotals(yr);
+        yr.ending = totals.end;
+        if (usesDetailedDeposits(item.y)) yr.deposits = totals.dep;
       });
-
-      // Update Overview totals only when they were already following account rows.
-      affected.forEach(y => {
-        const yr = state.years[y];
-        let dep = 0, end = 0;
-        Object.values(yr.entries).forEach(e => { dep += e.dep || 0; end += e.end || 0; });
-        const prior = priorTotals[y] || {};
-        if (prior.created || Math.round(prior.overviewDep || 0) === Math.round(prior.dep || 0)) yr.deposits = dep;
-        if (prior.created || Math.round(prior.overviewEnd || 0) === Math.round(prior.end || 0)) yr.ending = end;
-      });
-
-      // now that endings are known, chain the start balance of each newly-created year
-      // from the nearest earlier year (existing years keep their user-set start)
-      addedYears.sort((a, b) => a - b).forEach(y => {
-        const before = sortedRows().filter(x => x.year < y).pop();
-        state.years[y].start = before ? before.ending || 0 : 0;
-      });
-
       save(); renderAll();
-      const bits = [];
-      if (updated) bits.push(updated + ' year' + (updated === 1 ? '' : 's') + ' updated');
-      if (added) bits.push(added + ' added');
-      if (lockedSkipped) bits.push(lockedSkipped + ' locked skipped');
-      toast(esc(acc.name) + ' history saved — ' + (bits.join(', ') || 'no changes'));
-    },
-
-    saveEntry() {
-      const yr = state.years[entryYear];
-      if (!yr || yr.locked) return;
-      const grid = document.getElementById('en-grid');
-      const entries = {};
-      let dep = 0, end = 0;
-      grid.querySelectorAll('.en-dep').forEach(i => {
-        const id = i.dataset.id;
-        entries[id] = entries[id] || { dep: 0, end: 0 };
-        entries[id].dep = parseNum(i.value);
-        dep += entries[id].dep;
-      });
-      grid.querySelectorAll('.en-end').forEach(i => {
-        const id = i.dataset.id;
-        entries[id] = entries[id] || { dep: 0, end: 0 };
-        entries[id].end = parseNum(i.value);
-        end += entries[id].end;
-      });
-      yr.start = parseNum(document.getElementById('en-start').value);
-      yr.asOf = document.getElementById('en-asof').value || defaultAsOfDate(entryYear);
-      yr.entries = entries;
-      yr.deposits = parseNum(document.getElementById('en-total-dep').value);
-      yr.ending = parseNum(document.getElementById('en-total-end').value);
-      save(); renderAll();
-      const note = document.getElementById('en-sync-note');
-      if (note) note.textContent = 'Overview row for ' + entryYear + ' updated ✓';
-      toast(entryYear + ' saved — Overview updated');
+      toast('Account history saved');
     },
 
     /* --- analysis --- */
