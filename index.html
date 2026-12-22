@@ -1656,14 +1656,19 @@ function makeAutoBackup({id, extension = '.json', scope, capture, restore, valid
         const previousEntry = previous.entries && previous.entries[account.id];
         if (previousEntry && (Math.abs(parseNum(previousEntry.end)) > 0.005 || Math.abs(parseNum(previousEntry.dep)) > 0.005)) return;
 
-        const previousBalance = parseNum(attribution.previousYearEndBalance);
+        const priorYear = introducedYear - 1;
         const currentGain = parseNum(attribution.currentYearGain);
         const priorGains = priorGainMap(attribution);
+        const priorYearGain = parseNum(priorGains[priorYear]);
+        const priorYearStartingBalance = attribution.priorYearStartingBalance != null
+          ? parseNum(attribution.priorYearStartingBalance)
+          : parseNum(attribution.previousYearEndBalance) - priorYearGain;
         const gainYears = Object.keys(priorGains).map(Number)
-          .filter(year => year < introducedYear && byYear.has(year));
-        const basisYear = gainYears.length ? Math.min(...gainYears) : introducedYear - 1;
-        const priorGainTotal = gainYears.reduce((sum, year) => sum + parseNum(priorGains[year]), 0);
-        let syntheticBalance = previousBalance - priorGainTotal;
+          .filter(year => year <= priorYear && byYear.has(year));
+        const earlierGainYears = gainYears.filter(year => year < priorYear);
+        const basisYear = earlierGainYears.length ? Math.min(...earlierGainYears) : priorYear;
+        const earlierGainTotal = earlierGainYears.reduce((sum, year) => sum + parseNum(priorGains[year]), 0);
+        let syntheticBalance = priorYearStartingBalance - earlierGainTotal;
 
         rows.filter(row => row.year >= basisYear && row.year < introducedYear).forEach(row => {
           const gain = parseNum(priorGains[row.year]);
@@ -1684,10 +1689,11 @@ function makeAutoBackup({id, extension = '.json', scope, capture, restore, valid
           });
         });
 
+        const previousYearEndBalance = syntheticBalance;
         const accountEnd = parseNum(currentEntry.end);
         const accountDeposits = parseNum(currentEntry.dep);
-        const capitalAdjustment = accountEnd - previousBalance - accountDeposits - currentGain;
-        introduced.start += previousBalance;
+        const capitalAdjustment = accountEnd - previousYearEndBalance - accountDeposits - currentGain;
+        introduced.start += previousYearEndBalance;
         introduced.deposits += capitalAdjustment;
         introduced.analysisAdjusted = true;
         introduced.adjustmentNotes.push({
@@ -1695,7 +1701,9 @@ function makeAutoBackup({id, extension = '.json', scope, capture, restore, valid
           accountName: account.name,
           introducedYear,
           kind: 'introduced',
-          previousBalance,
+          priorYear,
+          priorYearStartingBalance,
+          previousYearEndBalance,
           currentGain,
           accountDeposits,
           capitalAdjustment,
@@ -1721,7 +1729,7 @@ function makeAutoBackup({id, extension = '.json', scope, capture, restore, valid
     const adjustments = (row.adjustmentNotes || []).length
       ? '<div class="note" style="margin-top:10px">' + (row.adjustmentNotes || []).map(note => {
           if (note.kind === 'introduced') {
-            return '<div><b>' + esc(note.accountName) + ':</b> ' + fmtMoney(note.previousBalance) + ' carried in, ' + fmtMoneySigned(note.currentGain) + ' attributed to ' + row.year + ', and ' + fmtMoneySigned(note.capitalAdjustment) + ' treated as other capital.</div>';
+            return '<div><b>' + esc(note.accountName) + ':</b> started ' + note.priorYear + ' at ' + fmtMoney(note.priorYearStartingBalance) + '; ' + fmtMoney(note.previousYearEndBalance) + ' carried into ' + row.year + ', ' + fmtMoneySigned(note.currentGain) + ' attributed to ' + row.year + ', and ' + fmtMoneySigned(note.capitalAdjustment) + ' treated as other capital.</div>';
           }
           return '<div><b>' + esc(note.accountName) + ':</b> ' + fmtMoney(note.ending) + ' reconstructed ending balance with ' + fmtMoneySigned(note.gain) + ' gain/loss allocated to ' + row.year + '.</div>';
         }).join('') + '</div>'
@@ -3114,17 +3122,23 @@ function makeAutoBackup({id, extension = '.json', scope, capture, restore, valid
       if (!currentEntry) { toast('No account balance is entered for ' + introducedYear); return false; }
       const previousYear = introducedYear - 1;
       const existing = attributionFor(account, introducedYear);
-      const previousBalanceText = await promptDialog({
-        title: account.name + ': balance entering ' + introducedYear,
-        message: 'Enter the balance on <b>December 31, ' + previousYear + '</b>—the starting balance carried into ' + introducedYear + '. This prevents the existing account value from being treated as a new gain.',
-        placeholder: '0', value: existing ? fmtMoneyInput(existing.previousYearEndBalance) : '', confirmText: 'Next',
+      const existingPriorForDefault = priorGainMap(existing);
+      const existingPriorYearGain = parseNum(existingPriorForDefault[previousYear]);
+      const priorYearStartDefault = existing
+        ? (existing.priorYearStartingBalance != null
+          ? parseNum(existing.priorYearStartingBalance)
+          : parseNum(existing.previousYearEndBalance) - existingPriorYearGain)
+        : 0;
+      const priorYearStartText = await promptDialog({
+        title: account.name + ': starting balance for ' + previousYear,
+        message: 'Enter the account balance on <b>January 1, ' + previousYear + '</b>—the starting balance for ' + previousYear + '. The next step will allocate gains or losses to ' + previousYear + ' and earlier tracked years.',
+        placeholder: '0', value: existing ? fmtMoneyInput(priorYearStartDefault) : '', confirmText: 'Next',
       });
-      if (previousBalanceText === null) return false;
-      const previousBalance = parseNum(previousBalanceText);
-      if (previousBalance < 0) { toast('Starting balance cannot be negative'); return false; }
+      if (priorYearStartText === null) return false;
+      const priorYearStartingBalance = parseNum(priorYearStartText);
+      if (priorYearStartingBalance < 0) { toast('Starting balance cannot be negative'); return false; }
 
-      const defaultCurrentGain = existing ? parseNum(existing.currentYearGain)
-        : parseNum(currentEntry.end) - previousBalance - parseNum(currentEntry.dep);
+      const defaultCurrentGain = existing ? parseNum(existing.currentYearGain) : 0;
       const currentGainText = await promptDialog({
         title: account.name + ': ' + introducedYear + ' gain/loss',
         message: 'Enter only the gain or loss to attribute to <b>' + introducedYear + '</b>. Use a negative number for a loss. The app will treat any remaining difference as capital added or removed—not investment gain.',
@@ -3139,7 +3153,7 @@ function makeAutoBackup({id, extension = '.json', scope, capture, restore, valid
         .map(year => year + ', ' + fmtMoneyInput(existingPrior[year])).join('\n');
       const priorText = await textareaDialog({
         title: account.name + ': prior-year gains',
-        message: 'Enter one row per tracked prior year as <b>Year, gain/loss</b> (for example, <b>' + previousYear + ', 5,000</b>). Leave blank if none. The part of the ' + previousYear + ' balance not assigned as gain is treated as contributed capital at the start of the earliest listed year. Available years: ' + (priorYears.length ? priorYears.join(', ') : 'none') + '.',
+        message: 'Enter one row per tracked prior year as <b>Year, gain/loss</b> (for example, <b>' + previousYear + ', 5,000</b>). Include ' + previousYear + ' to determine the balance carried into ' + introducedYear + '. Earlier-year allocations explain how the January 1, ' + previousYear + ' starting balance accumulated; the remainder is treated as historical contributed capital. Leave blank if none. Available years: ' + (priorYears.length ? priorYears.join(', ') : 'none') + '.',
         placeholder: previousYear + ', 0', value: priorValue, confirmText: 'Review',
       });
       if (priorText === null) return false;
@@ -3158,21 +3172,28 @@ function makeAutoBackup({id, extension = '.json', scope, capture, restore, valid
         return false;
       }
 
-      const priorGainTotal = Object.values(priorGains).reduce((sum, value) => sum + parseNum(value), 0);
-      const historicalCapital = previousBalance - priorGainTotal;
+      const priorYearGain = parseNum(priorGains[previousYear]);
+      const earlierGainTotal = Object.entries(priorGains)
+        .filter(([year]) => Number(year) < previousYear)
+        .reduce((sum, [, value]) => sum + parseNum(value), 0);
+      const priorGainTotal = earlierGainTotal + priorYearGain;
+      const previousYearEndBalance = priorYearStartingBalance + priorYearGain;
+      const historicalCapital = priorYearStartingBalance - earlierGainTotal;
       const accountEnd = parseNum(currentEntry.end);
       const accountDeposits = parseNum(currentEntry.dep);
-      const otherCapital = accountEnd - previousBalance - accountDeposits - currentGain;
+      const otherCapital = accountEnd - previousYearEndBalance - accountDeposits - currentGain;
       const choice = await choiceDialog({
         title: 'Review historical attribution',
         message: 'These values adjust portfolio-level yearly gain/loss and IRR. They do not add account-level performance columns.',
         body: '<div class="review-table"><table class="data"><tbody>' +
           '<tr><td>Account balance (' + introducedYear + ')</td><td>' + fmtMoney(accountEnd) + '</td></tr>' +
-          '<tr><td>Balance entering ' + introducedYear + '</td><td>' + fmtMoney(previousBalance) + '</td></tr>' +
+          '<tr><td>Starting balance (Jan 1, ' + previousYear + ')</td><td>' + fmtMoney(priorYearStartingBalance) + '</td></tr>' +
+          '<tr><td>Gain/loss allocated to ' + previousYear + '</td><td>' + fmtMoneySigned(priorYearGain) + '</td></tr>' +
+          '<tr><td>Balance entering ' + introducedYear + '</td><td>' + fmtMoney(previousYearEndBalance) + '</td></tr>' +
           '<tr><td>Deposits already entered (' + introducedYear + ')</td><td>' + fmtMoney(accountDeposits) + '</td></tr>' +
           '<tr><td>Gain/loss attributed to ' + introducedYear + '</td><td>' + fmtMoneySigned(currentGain) + '</td></tr>' +
           '<tr><td>Other capital added/removed in ' + introducedYear + '</td><td>' + fmtMoneySigned(otherCapital) + '</td></tr>' +
-          '<tr><td>Prior-year gains allocated</td><td>' + fmtMoneySigned(priorGainTotal) + '</td></tr>' +
+          '<tr><td>Earlier-year gains allocated</td><td>' + fmtMoneySigned(earlierGainTotal) + '</td></tr>' +
           '<tr><td>Historical contributed capital</td><td>' + fmtMoney(historicalCapital) + '</td></tr>' +
           '</tbody></table></div>',
         buttons: [{ id: 'cancel', label: 'Cancel' }, { id: 'save', label: 'Save attribution', cls: 'btn-primary' }],
@@ -3182,7 +3203,8 @@ function makeAutoBackup({id, extension = '.json', scope, capture, restore, valid
       const remaining = accountAttributions(account).filter(item => Number(item.introducedYear) !== introducedYear);
       remaining.push({
         introducedYear,
-        previousYearEndBalance: previousBalance,
+        priorYearStartingBalance,
+        previousYearEndBalance,
         currentYearGain: currentGain,
         priorGains,
         savedAt: Date.now(),
