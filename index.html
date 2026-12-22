@@ -747,7 +747,7 @@ td input.cell-input:focus { outline: 2px solid var(--focus-ring); outline-offset
 (function () {
   'use strict';
 
-  const APP_VERSION = '2.7.0';   // bump this when publishing a new build to GitHub
+  const APP_VERSION = '2.7.1';   // bump this when publishing a new build to GitHub
   const LS_KEY = 'irr-tracker-v1';
   const HORIZONS = [5, 10, 20, 30];
   const MAX_HORIZON = 30;
@@ -2297,37 +2297,43 @@ function makeAutoBackup({id, extension = '.json', scope, capture, restore, valid
     const rows = sortedRows().filter(r => r.entries && Object.keys(r.entries).length);
     if (!rows.length) return null;
     const latest = rows[rows.length - 1];
+    const previous = rows.find(r => r.year === latest.year - 1) || null;
     const cutoff = latest.year - 1;
     const stats = state.accounts.map(a => {
       const yrs = rows.filter(r => r.entries[a.id]);
       if (!yrs.length) return null;
       const lastForAccount = yrs[yrs.length - 1];
       const cur = parseNum(lastForAccount.entries[a.id].end);
+      const currentEntry = latest.entries && latest.entries[a.id];
+      const previousEntry = previous && previous.entries && previous.entries[a.id];
       const review = accountNeedsFundingReview(a, rows);
-      const recentFirst = yrs[0].year >= cutoff;
+      const recentRows = yrs.filter(r => r.year >= cutoff);
       const explicitFunding = fundingHistory(a).filter(f => parseNum(f.amount) > 0 && !f.appliedToEntry)
         .reduce((sum, f) => sum + parseNum(f.amount), 0);
-      const trackedDeposits = yrs.reduce((sum, r) => sum + parseNum(r.entries[a.id].dep), 0);
-      let irr = null, gain = null, basis = trackedDeposits + explicitFunding;
-      if (!review && recentFirst && basis > 0) {
-        irr = accountCashFlowIRR(a, yrs);
-        gain = cur - basis;
-      } else if (!review && yrs.length >= 2) {
-        const y1 = yrs[0].year;
-        const firstBalance = parseNum(yrs[0].entries[a.id].end);
-        const laterDeposits = yrs.slice(1).reduce((sum, r) => sum + parseNum(r.entries[a.id].dep), 0);
-        const flows = [{ t: 0, amt: -firstBalance }];
-        yrs.slice(1).forEach(r => {
-          const dep = parseNum(r.entries[a.id].dep);
-          if (dep) flows.push({ t: (r.year - y1) - 0.5, amt: -dep });
-        });
-        flows.push({ t: yrs[yrs.length - 1].year - y1, amt: cur });
-        irr = bisect(rate => flows.reduce((sum, flow) => sum + flow.amt * Math.pow(1 + rate, -flow.t), 0), -0.999999, 20);
-        gain = cur - firstBalance - laterDeposits;
+      const recentDeposits = recentRows.reduce((sum, r) => sum + parseNum(r.entries[a.id].dep), 0);
+      const historicalTotalsOnly = yrs.some(r => r.year < cutoff);
+      let irr = null, gain = null;
+
+      if (!review && currentEntry) {
+        const ending = parseNum(currentEntry.end);
+        const currentDeposits = parseNum(currentEntry.dep);
+        if (previousEntry) {
+          const previousBalance = parseNum(previousEntry.end);
+          gain = ending - previousBalance - currentDeposits;
+          irr = yearIRR(previousBalance, currentDeposits, ending);
+        } else {
+          const basis = currentDeposits + explicitFunding;
+          if (basis > 0) {
+            gain = ending - basis;
+            irr = accountCashFlowIRR(a, [latest]);
+          }
+        }
       }
+
       return {
-        a, group: accountGroup(a), cur, dep: trackedDeposits + explicitFunding, irr, gain, review,
-        first: yrs[0].year, recentFirst, series: yrs.map(r => ({ x: r.year, y: parseNum(r.entries[a.id].end) })),
+        a, group: accountGroup(a), cur, dep: recentDeposits + explicitFunding, irr, gain, review,
+        first: yrs[0].year, recentFirst: !historicalTotalsOnly,
+        series: yrs.map(r => ({ x: r.year, y: parseNum(r.entries[a.id].end) })),
       };
     }).filter(Boolean);
     return { stats, years: rows.length, latestYear: latest.year, cutoff };
