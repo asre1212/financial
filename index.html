@@ -2470,7 +2470,7 @@ function makeAutoBackup({id, extension = '.json', scope, capture, restore, valid
 
     const issues = unresolvedStartIssues(sortedRows());
     const review = issues.length
-      ? '<div class="lock-banner"><span><b>Historical attribution required:</b> ' + issues.map(issue => esc(issue.account.name) + ' (' + issue.year + ')').join(', ') + '. These balances are excluded from gain/loss and IRR until reviewed.</span>' +
+      ? '<div class="lock-banner"><span><b>January 1 starting-balance review required:</b> ' + issues.map(issue => esc(issue.account.name) + ' (' + issue.year + ')').join(', ') + '. Confirm or edit the italic estimates before gain/loss and IRR are calculated.</span>' +
         '<button class="btn btn-sm" onclick="App.reviewNextStart()">Review now</button></div>'
       : '';
     const table = '<div class="table-scroll" style="margin-top:12px"><table class="data"><thead><tr><th>Account</th><th>Group</th><th>Balance (' + accountData.latestYear + ')</th><th>Share</th></tr></thead><tbody>' +
