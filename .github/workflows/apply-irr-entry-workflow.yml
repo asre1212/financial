@@ -1,9 +1,12 @@
 name: Apply IRR entry workflow
 
 on:
-  push:
+  pull_request:
     branches:
-      - codex/irr-entry-workflow
+      - main
+    types:
+      - opened
+      - reopened
     paths:
       - .github/workflows/apply-irr-entry-workflow.yml
 
@@ -14,9 +17,10 @@ jobs:
   patch-and-validate:
     runs-on: ubuntu-latest
     steps:
-      - name: Check out branch
+      - name: Check out feature branch
         uses: actions/checkout@v4
         with:
+          ref: ${{ github.head_ref }}
           fetch-depth: 0
 
       - name: Apply requested workflow changes
@@ -54,11 +58,11 @@ jobs:
 
       - name: Commit validated app changes
         shell: bash
+        env:
+          TARGET_BRANCH: ${{ github.head_ref }}
         run: |
-          rm -f scripts/apply_irr_entry_workflow.py .github/workflows/apply-irr-entry-workflow.yml
-          rmdir scripts .github/workflows .github 2>/dev/null || true
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
+          git add index.html
           git commit -m "Improve account entry workflow and yearly drill-down"
-          git push origin HEAD:${GITHUB_REF_NAME}
+          git push origin HEAD:${TARGET_BRANCH}
