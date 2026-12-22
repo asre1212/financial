@@ -1601,7 +1601,8 @@ function makeAutoBackup({id, extension = '.json', scope, capture, restore, valid
     if (!row || !previous || previous.year !== row.year - 1 || !previous.entries) return false;
     const current = row.entries && row.entries[account.id];
     if (!current || parseNum(current.end) <= 0) return false;
-    if (previous.entries[account.id]) return false;
+    const previousEntry = previous.entries[account.id];
+    if (previousEntry && (Math.abs(parseNum(previousEntry.end)) > 0.005 || Math.abs(parseNum(previousEntry.dep)) > 0.005)) return false;
     if (Math.abs(parseNum(current.dep)) > 0.005) return false;
     return !attributionFor(account, row.year);
   }
@@ -1652,7 +1653,8 @@ function makeAutoBackup({id, extension = '.json', scope, capture, restore, valid
         const previous = byYear.get(introducedYear - 1);
         const currentEntry = introduced && introduced.entries && introduced.entries[account.id];
         if (!introduced || !previous || !currentEntry) return;
-        if (previous.entries && previous.entries[account.id]) return;
+        const previousEntry = previous.entries && previous.entries[account.id];
+        if (previousEntry && (Math.abs(parseNum(previousEntry.end)) > 0.005 || Math.abs(parseNum(previousEntry.dep)) > 0.005)) return;
 
         const previousBalance = parseNum(attribution.previousYearEndBalance);
         const currentGain = parseNum(attribution.currentYearGain);
