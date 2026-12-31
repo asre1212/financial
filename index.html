@@ -596,7 +596,7 @@ td input.cell-input:focus { outline: 2px solid var(--focus-ring); outline-offset
       <div class="card-head">
         <div>
           <h2>Year-end balances by account</h2>
-          <p class="card-sub">Totals flow automatically into the matching row of Portfolio Overview</p>
+          <p class="card-sub">Finalize to update Portfolio Overview. Saved progress stays in Data Entry.</p>
         </div>
         <div class="inline-form">
           <div class="field">
@@ -755,7 +755,7 @@ td input.cell-input:focus { outline: 2px solid var(--focus-ring); outline-offset
 (function () {
   'use strict';
 
-  const APP_VERSION = '2.9.0';   // bump this when publishing a new build to GitHub
+  const APP_VERSION = '2.9.1';   // bump this when publishing a new build to GitHub
   const LS_KEY = 'irr-tracker-v1';
   const HORIZONS = [5, 10, 20, 30];
   const MAX_HORIZON = 30;
@@ -865,6 +865,7 @@ td input.cell-input:focus { outline: 2px solid var(--focus-ring); outline-offset
   let state = (__initial && !__initial.__locked) ? __initial : freshState();
   let lockPass = null;             // active app-lock passphrase, held only in memory while unlocked (null = no lock / not yet unlocked)
   let lockWriteSeq = 0;            // guards against out-of-order async encrypted writes to localStorage
+  let pendingManualRow = null;   // inline preview only, until Save
   let editingYear = null;          // year currently being edited inline in overview
   let entryYear = null;            // year selected in the Data Entry tab
   let accountDragId = null;        // account currently being dragged in Data Entry
@@ -1191,7 +1192,7 @@ function makeAutoBackup({id, extension = '.json', scope, capture, restore, valid
   // Replace all state (restore / merge / file-load) and re-render.
   function adoptState(data) {
     state = sanitizeState(data);
-    entryYear = null; editingYear = null;
+    entryYear = null; editingYear = null; pendingManualRow = null;
     applyTheme();
     save();
     renderAll();
@@ -1503,15 +1504,9 @@ function makeAutoBackup({id, extension = '.json', scope, capture, restore, valid
     input.addEventListener('blur', () => formatMoneyInputElement(input));
   }
 
-  function latestKnownYear() {
-    const years = Object.keys(state.years || {}).map(Number)
-      .concat(Object.keys((state.settings && state.settings.entryDrafts) || {}).map(Number))
-      .filter(Number.isFinite);
-    return years.length ? Math.max(...years) : null;
-  }
-
+  // Only published years move the historical deposit cutoff.
   function usesDetailedDeposits(year) {
-    const latest = latestKnownYear();
+    const latest = latestEntryYear();
     return latest == null || Number(year) >= latest - 1;
   }
 
@@ -1642,7 +1637,7 @@ function makeAutoBackup({id, extension = '.json', scope, capture, restore, valid
     const grid = document.getElementById('en-grid');
     if (!grid || grid.dataset.draftActive !== '1') return null;
     const year = Number(grid.dataset.entryYear);
-    if (!year || !state.years[year]) return null;
+    if (!year || !state.settings.entryDrafts[year]) return null;
     const draft = entryDraftFor(year, true);
     const entries = {};
     state.accounts.forEach(account => {
@@ -1678,11 +1673,15 @@ function makeAutoBackup({id, extension = '.json', scope, capture, restore, valid
 
   function scheduleEntryDraftSave() {
     captureEntryDraft(false);
+    // Keep local progress across a refresh during the backup debounce.
+    if (!lockPass) {
+      state.modifiedAt = Date.now();
+      persistState();
+    }
     const status = document.getElementById('en-draft-status');
     if (status) status.textContent = 'Saving progress…';
     clearTimeout(entryDraftSaveTimer);
     entryDraftSaveTimer = setTimeout(() => {
-      captureEntryDraft(false);
       save();
       const current = document.getElementById('en-draft-status');
       if (current) current.textContent = 'Progress saved locally · Overview unchanged';
@@ -2389,10 +2388,12 @@ function makeAutoBackup({id, extension = '.json', scope, capture, restore, valid
     });
     let html = '<table class="data"><thead><tr><th>Year</th><th>Starting balance</th><th>Deposits</th><th>Ending balance</th><th>Gain / loss</th><th title="Assumes deposits spread evenly through the year">Annual IRR</th><th></th></tr></thead><tbody>';
 
-    rows.forEach(row => {
+    const tableRows = pendingManualRow && pendingManualRow.year === editingYear && !state.years[editingYear]
+      ? [...rows, pendingManualRow].sort((a, b) => a.year - b.year) : rows;
+    tableRows.forEach(row => {
       const raw = state.years[row.year] || row;
       const rowIssues = issuesByYear.get(row.year) || [];
-      const rowReady = rowIssues.length === 0;
+      const rowReady = row !== pendingManualRow && rowIssues.length === 0;
       const gain = rowReady ? parseNum(row.ending) - parseNum(row.start) - parseNum(row.deposits) : null;
       const irrY = rowReady ? yearIRR(parseNum(row.start), parseNum(row.deposits), parseNum(row.ending)) : null;
       const fromAccounts = raw.entries && Object.keys(raw.entries).length > 0;
@@ -2512,7 +2513,6 @@ function makeAutoBackup({id, extension = '.json', scope, capture, restore, valid
   /* ---------------- Tab 2: Data entry ---------------- */
 
   function renderEntry() {
-    captureEntryDraft(false);
     const accEl = document.getElementById('en-accounts');
     const collapsed = state.settings.accountsCollapsed !== false;
     let body = '';
@@ -2535,24 +2535,26 @@ function makeAutoBackup({id, extension = '.json', scope, capture, restore, valid
       '<span class="count">' + state.accounts.length + ' account' + (state.accounts.length === 1 ? '' : 's') + ' · ' + (collapsed ? 'Show ▸' : 'Hide ▾') + '</span></button>' + body;
 
     const sel = document.getElementById('en-year-select');
-    const years = Object.keys(state.years).map(Number).sort((a, b) => b - a);
-    if (entryYear == null && years.length) entryYear = years[0];
-    sel.innerHTML = years.map(y => '<option value="' + y + '"' + (y === entryYear ? ' selected' : '') + '>' + y + '</option>').join('') + '<option value="__new__">＋ Add new year…</option>';
+    const years = [...new Set([...Object.keys(state.years), ...Object.keys(state.settings.entryDrafts)])]
+      .map(Number).filter(y => Number.isInteger(y) && y >= 1900 && y <= 2200).sort((a, b) => b - a);
+    if (!years.includes(entryYear)) entryYear = years[0] ?? null;
+    sel.innerHTML = years.map(y => '<option value="' + y + '"' + (y === entryYear ? ' selected' : '') + '>' + y + (state.years[y] ? '' : ' (draft)') + '</option>').join('') + '<option value="__new__">＋ Add new year…</option>';
     if (!years.length) sel.value = '__new__';
     renderEntryGrid();
   }
 
   function renderEntryGrid() {
     const el = document.getElementById('en-grid');
+    el.dataset.draftActive = '0';
     if (!state.accounts.length) {
       el.innerHTML = '<div class="empty-state"><h3>Add accounts first</h3><p>Open Accounts above and add at least one account.</p></div>';
       return;
     }
-    if (entryYear == null || !state.years[entryYear]) {
+    if (entryYear == null || (!state.years[entryYear] && !state.settings.entryDrafts[entryYear])) {
       el.innerHTML = '<div class="empty-state"><h3>No year selected</h3><p>Pick a year above, or add a new one.</p><button class="btn btn-primary" onclick="App.entryAddYear()">＋ Add year</button></div>';
       return;
     }
-    const yr = state.years[entryYear];
+    const yr = state.years[entryYear] || {};
     const draft = entryDraftFor(entryYear, true);
     normalizeEntriesForYear(state, entryYear, draft.entries);
     const locked = !!yr.locked;
@@ -2608,6 +2610,7 @@ function makeAutoBackup({id, extension = '.json', scope, capture, restore, valid
     html += '<div class="entry-actions"><button class="btn" onclick="App.saveEntryProgress()"' + (locked ? ' disabled' : '') + '>Save progress</button>' +
       '<button class="btn btn-primary" onclick="App.finalizeEntryYear()"' + (locked ? ' disabled' : '') + '>Finalize year progress</button>' +
       '<button class="btn" onclick="App.lockEntryYear()">' + (locked ? 'Unlock entries' : 'Lock entries') + '</button>' +
+      (state.years[entryYear] ? '' : '<button class="btn" onclick="App.discardNewYear()">Discard draft</button>') +
       '<span class="entry-draft-status" id="en-draft-status">' + (issues.length ? '<span class="start-review-summary">Confirm italic starting balances before finalizing</span>' :
         (draft.savedAt ? 'Progress saved locally · Overview unchanged' : 'Changes auto-save as progress')) + '</span></div>';
 
@@ -2969,7 +2972,11 @@ function makeAutoBackup({id, extension = '.json', scope, capture, restore, valid
 
     /* --- tabs --- */
     showTab(name) {
-      captureEntryDraft(false);
+      if (currentTab === 'entry') captureEntryDraft(false);
+      if (name !== 'overview' && pendingManualRow) {
+        pendingManualRow = null;
+        editingYear = null;
+      }
       currentTab = name;
       document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
       document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === 'tab-' + name));
@@ -2991,7 +2998,7 @@ function makeAutoBackup({id, extension = '.json', scope, capture, restore, valid
     async addYearFlow() {
       const rows = sortedRows();
       let suggested = rows.length ? rows[rows.length - 1].year + 1 : new Date().getFullYear() - 1;
-      while (state.years[suggested]) suggested++;
+      while (state.years[suggested] || state.settings.entryDrafts[suggested]) suggested++;
       const val = await promptDialog({
         title: 'Add year',
         message: 'Which year? Prior years are fine (e.g. 2015) — the starting balance chains from the nearest earlier year, and the ending balance pre-fills from the next year\'s start. Leave empty for <b>' + suggested + '</b>.',
@@ -3001,33 +3008,39 @@ function makeAutoBackup({id, extension = '.json', scope, capture, restore, valid
       const y = parseInt(String(val).trim() === '' ? suggested : String(val).trim(), 10);
       if (!y || y < 1900 || y > 2200) { toast('Enter a 4-digit year, e.g. 2016'); return null; }
       if (state.years[y]) { toast(y + ' already exists'); return null; }
+      if (state.settings.entryDrafts[y]) { toast('Resume ' + y + ' in Data Entry'); return null; }
       const prev = rows.filter(r => r.year < y).pop();
       const next = rows.filter(r => r.year > y)[0];
       const start = prev ? prev.ending || 0 : 0;
       const ending = next ? next.start || 0 : start;
-      state.years[y] = { start: start, deposits: 0, ending: ending, asOf: defaultAsOfDate(y), locked: false, entries: null };
-      save();
-      return y;
+      return { year: y, start, deposits: 0, ending, asOf: defaultAsOfDate(y), locked: false, entries: null };
     },
 
     async addYear() {
-      const y = await App.addYearFlow();
-      if (y == null) { renderAll(); return; }
-      editingYear = y;
+      const row = await App.addYearFlow();
+      if (!row) { renderAll(); return; }
+      pendingManualRow = row;
+      editingYear = row.year;
       if (currentTab !== 'overview') App.showTab('overview'); else renderAll();
     },
 
     editYear(y) {
       if (state.years[y] && state.years[y].locked) return;
+      pendingManualRow = null;
       editingYear = y;
       renderAll();
     },
 
-    cancelEdit() { editingYear = null; renderAll(); },
+    cancelEdit() { pendingManualRow = null; editingYear = null; renderAll(); },
 
     saveEdit(y) {
+      if (editingYear !== y || state.years[y]?.locked) return;
+      if (!state.years[y]) {
+        if (pendingManualRow?.year !== y || state.settings.entryDrafts[y]) return;
+        state.years[y] = { locked: false, entries: null };
+      }
+      pendingManualRow = null;
       const yr = state.years[y];
-      if (!yr) return;
       yr.start = parseNum(document.getElementById('ed-start').value);
       yr.deposits = parseNum(document.getElementById('ed-dep').value);
       yr.ending = parseNum(document.getElementById('ed-end').value);
@@ -3205,12 +3218,24 @@ function makeAutoBackup({id, extension = '.json', scope, capture, restore, valid
     },
     async entryAddYear() {
       captureEntryDraft(false);
-      const y = await App.addYearFlow();
-      if (y == null) { renderAll(); return; }
+      const row = await App.addYearFlow();
+      if (!row) { renderAll(); return; }
+      const y = row.year;
       entryYear = y;
-      entryDraftFor(y, true);
+      entryDraftFor(y, true).start = row.start;
       save(); renderAll();
       toast(y + ' added');
+    },
+    async discardNewYear() {
+      const y = entryYear;
+      if (state.years[y] || !state.settings.entryDrafts[y]) return;
+      if (!await confirmDialog({
+        title: 'Discard ' + y + ' draft?', message: 'This removes the unfinished entries for ' + y + '.',
+        confirmText: 'Discard draft', danger: true,
+      })) return;
+      delete state.settings.entryDrafts[y];
+      entryYear = null;
+      save(); renderAll();
     },
     saveEntryProgress() {
       const draft = captureEntryDraft(false);
@@ -3219,9 +3244,10 @@ function makeAutoBackup({id, extension = '.json', scope, capture, restore, valid
       toast('Progress saved; Portfolio Overview unchanged');
     },
     async finalizeEntryYear() {
-      const yr = state.years[entryYear];
-      if (!yr || yr.locked) return false;
-      const draft = captureEntryDraft(false) || entryDraftFor(entryYear, true);
+      const yr = state.years[entryYear] || { locked: false };
+      if (yr.locked) return false;
+      const draft = captureEntryDraft(false);
+      if (!draft) return false;
       normalizeEntriesForYear(state, entryYear, draft.entries);
       const issues = startIssuesForEntries(entryYear, draft.entries);
       if (issues.length) {
@@ -3234,11 +3260,19 @@ function makeAutoBackup({id, extension = '.json', scope, capture, restore, valid
         return false;
       }
       const totals = draftTotals(draft, entryYear);
+      if (!state.years[entryYear] && !Object.values(draft.entries).some(entryHasActivity)) {
+        if (!await confirmDialog({
+          title: 'Finalize ' + entryYear + ' with zero balances?',
+          message: 'All account balances are blank or zero. This will publish a zero ending balance.',
+          confirmText: 'Finalize at zero', danger: true,
+        })) return false;
+      }
       yr.start = totals.start;
       yr.entries = cloneEntries(draft.entries);
       yr.deposits = usesDetailedDeposits(entryYear) ? totals.dep : parseNum(draft.totalDeposits);
       yr.ending = totals.end;
       yr.asOf = draft.asOf || defaultAsOfDate(entryYear);
+      state.years[entryYear] = yr;
       delete state.settings.entryDrafts[String(entryYear)];
       const grid = document.getElementById('en-grid');
       if (grid) grid.dataset.draftActive = '0';
@@ -3248,8 +3282,7 @@ function makeAutoBackup({id, extension = '.json', scope, capture, restore, valid
     },
     async lockEntryYear() {
       const yr = state.years[entryYear];
-      if (!yr) return;
-      if (yr.locked) { await App.toggleLock(entryYear); return; }
+      if (yr?.locked) { await App.toggleLock(entryYear); return; }
       const finalized = await App.finalizeEntryYear();
       if (!finalized) return;
       state.years[entryYear].locked = true;
@@ -3780,7 +3813,7 @@ function makeAutoBackup({id, extension = '.json', scope, capture, restore, valid
         baseYear: nowY, baseAsOf: defaultAsOfDate(nowY - 1), created: new Date().toISOString().slice(0, 10), locked: true,
       }];
       state.settings.compareIds = ['s-sample'];
-      entryYear = null; editingYear = null;
+      entryYear = null; editingYear = null; pendingManualRow = null;
       save(); renderAll();
       toast('Sample data loaded');
     },
